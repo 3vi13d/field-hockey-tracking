@@ -45,8 +45,14 @@ ap.add_argument('--app_max', type=float, default=0.5, help='reject link if cosin
 ap.add_argument('--no_pan', action='store_true')
 ap.add_argument('--gap_split', type=int, default=0, help='also split an input track wherever it has an internal gap of more than this many frames (0 = off)')
 ap.add_argument('--base_runtime', type=float, default=None)
+ap.add_argument('--homography', default=None, help='optional camera homography .npz (key G: per-frame 3x3 mapping frame t to frame 0); '
+               'replaces translation-only pan compensation with full homography compensation')
+ap.add_argument('--pitch_ref', default=None, help='optional 3x3 image-to-pitch homography (.npy or JSON) for the reference frame 0; '
+               'with --homography, gating is done in pitch metres and --gate0/--gate_rate/--gate_max are metres')
 a = ap.parse_args()
 
+if a.pitch_ref and not a.homography:
+    ap.error('--pitch_ref needs --homography')
 if a.appearance and not (a.video and a.reid):
     ap.error('--appearance needs --video and --reid')
 
@@ -77,6 +83,33 @@ for i in range(1, n):
 if a.no_pan:
     pan[:] = 0
 cum = np.cumsum(pan, axis=0)
+
+# optional homography compensation: to_ref[t] maps frame-t pixels into the reference frame (or pitch metres)
+to_ref = None
+if a.homography:
+    Gh = np.load(a.homography)['G'].astype(np.float64)
+    if a.pitch_ref:
+        if a.pitch_ref.endswith('.npy'):
+            H_ref = np.load(a.pitch_ref)
+        else:
+            pj = json.load(open(a.pitch_ref))
+            H_ref = np.array(pj['H_ref'] if isinstance(pj, dict) else pj, dtype=np.float64)
+        Gh = np.einsum('ij,njk->nik', H_ref, Gh)
+    to_ref = Gh
+
+def map_pt(t, p):
+    if to_ref is None:
+        return p - cum[t]
+    q = to_ref[min(t, len(to_ref) - 1)] @ np.array([p[0], p[1], 1.0])
+    return q[:2] / q[2]
+
+def map_h(t, b):
+    # box height in the reference coordinate system (pixels, or metres in pitch mode)
+    h = b[3] - b[1]
+    if to_ref is None or not a.pitch_ref:
+        return h
+    cx = (b[0] + b[2]) / 2.0
+    return float(np.linalg.norm(map_pt(t, np.array([cx, b[3]])) - map_pt(t, np.array([cx, b[1]]))))
 
 # ---- collect input tracks
 obs = collections.defaultdict(list)  # tid -> list of (frame, bbox, team)
@@ -168,8 +201,8 @@ if a.appearance:
 def end_state(tr, tail=True):
     O = tr['obs']
     W = O[-a.vel_win:] if tail else O[:a.vel_win]
-    pts = np.array([cen(x[1]) - cum[x[0]] for x in W])
-    hs = np.array([x[1][3] - x[1][1] for x in W])
+    pts = np.array([map_pt(x[0], cen(x[1])) for x in W])
+    hs = np.array([map_h(x[0], x[1]) for x in W])
     ts = np.array([x[0] for x in W], float)
     v = np.zeros(2)
     if len(W) >= 3 and ts[-1] > ts[0]:

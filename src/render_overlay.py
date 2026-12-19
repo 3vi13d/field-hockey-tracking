@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Combined ball + player + team-colour overlay renderer.
+
+python src/render_overlay.py --video clip.mp4 --tracks tracks_stitched.json --out overlay.mp4 \
+    [--teams teams.json] [--ball ball_dets.json] [--start 0 --end -1] [--title "Clip 1"]
+
+Players: boxes from the track file, coloured by team. Team labels come from --teams (the teams.json written
+by adaptive_kit.py, aligned with the input tracks) or from the "team" field that stitch_tracks.py writes on
+each output box. Team A (darker kit) is drawn blue, Team B (lighter kit) white, 'other' (umpires,
+goalkeepers) grey.
+Ball: optional ball detection file {"frames": [{"frame": i, "ball": [x, y]}, ...]}; the last few detections
+are joined into a short fading trail.
+Output is scaled to 1280x720 H.264 via ffmpeg.
+"""
+import argparse, json, subprocess, collections
+import cv2, numpy as np
+
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument('--video', required=True)
+ap.add_argument('--tracks', required=True)
+ap.add_argument('--teams', default=None, help='teams.json from adaptive_kit.py (per-box labels aligned with --tracks)')
+ap.add_argument('--ball', default=None, help='ball detections JSON')
+ap.add_argument('--out', required=True)
+ap.add_argument('--start', type=int, default=0, help='first video frame to render')
+ap.add_argument('--end', type=int, default=-1, help='last video frame to render (inclusive, -1 = end)')
+ap.add_argument('--min_conf', type=float, default=0.30)
+ap.add_argument('--title', default='Field hockey tracking')
+a = ap.parse_args()
+
+T = json.load(open(a.tracks))
+tracks = {f['win_frame']: f['tracks'] for f in T['frames']}
+team_rows = None
+if a.teams:
+    team_rows = {f['win_frame']: row for f, row in zip(T['frames'], json.load(open(a.teams))['teams'])}
+ball = {}
+if a.ball:
+    ball = {d['frame']: d for d in json.load(open(a.ball))['frames'] if d.get('ball')}
+
+TEAMCOL = {'A': (200, 90, 30), 'B': (245, 245, 245), 'other': (150, 150, 150)}  # BGR
+
+
+def badge(img, text, x, y, col):
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+    y0 = max(0, y - th - 6)
+    cv2.rectangle(img, (x, y0), (x + tw + 6, y0 + th + 6), col, -1)
+    lum = 0.114 * col[0] + 0.587 * col[1] + 0.299 * col[2]
+    cv2.putText(img, text, (x + 3, y0 + th + 3), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                (0, 0, 0) if lum > 140 else (255, 255, 255), 1, cv2.LINE_AA)
+
+
+cap = cv2.VideoCapture(a.video)
+if not cap.isOpened():
+    raise SystemExit(f'cannot open video: {a.video}')
+fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+ff = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', '1280x720',
+                       '-r', f'{fps}', '-i', '-', '-c:v', 'libx264', '-preset', 'slow', '-pix_fmt', 'yuv420p',
+                       '-crf', '22', '-movflags', '+faststart', a.out], stdin=subprocess.PIPE)
+hist = collections.deque(maxlen=13)  # (frame, x, y) detected ball positions
+i = 0; npl = []; bdet = 0; nfr = 0
+while True:
+    ok, f = cap.read()
+    if not ok:
+        break
+    if a.end >= 0 and i > a.end:
+        break
+    b = ball.get(i)
+    if b:
+        hist.append((i, b['ball'][0], b['ball'][1]))
+    if i >= a.start:
+        nfr += 1
+        img = f.copy()
+        pts = [h for h in hist if i - h[0] <= 12]
+        for a_, b_ in zip(pts, pts[1:]):
+            if b_[0] - a_[0] > 6:
+                continue
+            age = i - b_[0]; al = max(0.15, 1 - age / 13)
+            col = tuple(int(c * al) for c in (0, 230, 255))
+            cv2.line(img, (int(a_[1]), int(a_[2])), (int(b_[1]), int(b_[2])), col, 2, cv2.LINE_AA)
+        rows = tracks.get(i, [])
+        players = [(j, t) for j, t in enumerate(rows) if t.get('conf', 1) >= a.min_conf]
+        npl.append(len(players))
+        for j, t in players:
+            if team_rows is not None and i in team_rows and j < len(team_rows[i]):
+                team = team_rows[i][j]
+            else:
+                team = t.get('team', 'B')
+            col = TEAMCOL.get(team, (245, 245, 245))
+            x1, y1, x2, y2 = [int(round(v)) for v in t['bbox']]
+            cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+            badge(img, f"#{t['track_id']}", x1, y1, col)
+        if b:
+            bdet += 1
+            x, y = int(round(b['ball'][0])), int(round(b['ball'][1]))
+            cv2.circle(img, (x, y), 13, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.circle(img, (x, y), 13, (0, 255, 255), 2, cv2.LINE_AA)
+            cv2.circle(img, (x, y), 3, (0, 255, 255), -1, cv2.LINE_AA)
+        hud = f"{a.title} | Players: {len(players)}" + (f" | Ball: {'detected' if b else '--'}" if a.ball else '')
+        (tw, th), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 1)
+        ov = img.copy(); cv2.rectangle(ov, (8, 8), (8 + tw + 16, 8 + th + 14), (0, 0, 0), -1)
+        cv2.addWeighted(ov, 0.6, img, 0.4, 0, img)
+        cv2.putText(img, hud, (16, 8 + th + 7), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 1, cv2.LINE_AA)
+        ff.stdin.write(cv2.resize(img, (1280, 720), interpolation=cv2.INTER_AREA).tobytes())
+    i += 1
+ff.stdin.close(); ff.wait(); cap.release()
+stats = dict(frames=nfr, avg_players=round(float(np.mean(npl)), 2) if npl else 0.0)
+if a.ball:
+    stats.update(ball_detected_frames=bdet, ball_rate_pct=round(100 * bdet / max(1, nfr), 1))
+print(json.dumps(stats))

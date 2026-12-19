@@ -1,0 +1,40 @@
+# Media
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.jpg
+*.jpeg
+*.png
+
+# Model weights
+*.pt
+*.pth
+*.onnx
+*.engine
+models/
+weights/
+
+# Data, labels and caches
+data/
+runs/
+outputs/
+*.pkl
+*.npy
+*.npz
+*_labels.json
+dets_*.json
+tracks_*.json
+teams_*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+pyenv/
+*.egg-info/
+
+# OS junk
+.DS_Store
+Thumbs.db

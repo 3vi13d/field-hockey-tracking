@@ -66,6 +66,8 @@ ap.add_argument('--w_vel', type=float, default=0.25, help='heading/velocity alig
 ap.add_argument('--no_pan', action='store_true')
 ap.add_argument('--gap_split', type=int, default=0,
                 help='also split an input track wherever it has an internal gap of more than this many frames (0 = off)')
+ap.add_argument('--interp_max_gap', type=int, default=35,
+                help='linearly interpolate internal gaps up to this many frames on stitched tracks (0 disables)')
 ap.add_argument('--base_runtime', type=float, default=None)
 a = ap.parse_args()
 
@@ -449,10 +451,29 @@ for tr in tracklets:
     tr['new'] = new_id[r]
 
 out_frames = [dict(win_frame=f['win_frame'], tracks=[]) for f in F]
+by_out_id = collections.defaultdict(list)
 for tr in tracklets:
     for i, b, tm in tr['obs']:
-        src = [t for t in F[i]['tracks'] if t['bbox'] == b and t['track_id'] == tr['src']][0]
-        out_frames[i]['tracks'].append(dict(track_id=tr['new'], conf=src['conf'], bbox=b, team=tr['team']))
+        src_t = [t for t in F[i]['tracks'] if t['bbox'] == b and t['track_id'] == tr['src']][0]
+        row = dict(track_id=tr['new'], conf=src_t['conf'], bbox=b, team=tr['team'])
+        out_frames[i]['tracks'].append(row)
+        by_out_id[tr['new']].append((i, row))
+
+n_interpolated = 0
+if a.interp_max_gap > 0:
+    for oid, items in by_out_id.items():
+        items.sort(key=lambda x: x[0])
+        for (i1, r1), (i2, r2) in zip(items, items[1:]):
+            gap = i2 - i1 - 1
+            if gap <= 0 or gap > a.interp_max_gap:
+                continue
+            b1, b2 = r1['bbox'], r2['bbox']
+            c_int = round(float(min(r1['conf'], r2['conf'])), 3)
+            for k in range(i1 + 1, i2):
+                t = (k - i1) / (i2 - i1)
+                bk = [round(b1[d] + t * (b2[d] - b1[d]), 1) for d in range(4)]
+                out_frames[k]['tracks'].append(dict(track_id=oid, conf=c_int, bbox=bk, team=r1['team'], interpolated=True))
+                n_interpolated += 1
 
 el = time.perf_counter() - t_all
 base_rt = a.base_runtime if a.base_runtime is not None else T.get('runtime_s', 0)
@@ -461,7 +482,7 @@ json.dump(dict(name=a.name or a.out, runtime_s=round(base_rt + el, 2), stitch_ru
                params={k: v for k, v in vars(a).items()},
                n_input_ids=len(obs), n_tracklets=len(tracklets), n_splits=n_splits,
                n_clusters=len(clusters), n_cluster_links=n_cluster_links, n_crops=n_crops,
-               n_links=n_links, n_output_ids=len(new_id), frames=out_frames), open(a.out, 'w'))
+               n_links=n_links, n_output_ids=len(new_id), n_interpolated=n_interpolated, frames=out_frames), open(a.out, 'w'))
 print(f"{a.out}: input ids {len(obs)} -> tracklets {len(tracklets)} (splits {n_splits}, clusters {len(clusters)}) "
-      f"-> output ids {len(new_id)} (links {n_links}, cluster_links {n_cluster_links}); "
+      f"-> output ids {len(new_id)} (links {n_links}, cluster_links {n_cluster_links}, interp {n_interpolated}); "
       f"stitch {el:.2f}s (appearance {app_time:.2f}s, crops {n_crops})")

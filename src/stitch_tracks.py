@@ -129,6 +129,14 @@ def main():
                     help='after stitching, drop output tracks whose median raw-turf box overlap is below this (0 disables; needs --video)')
     ap.add_argument('--drop_low_turf_min_len', type=int, default=5,
                     help='minimum real observations for the post-stitch low-turf track check')
+    ap.add_argument('--drop_low_turf_conf', type=float, default=0.35,
+                    help='after stitching, drop output tracks (>= 2 real boxes) whose median raw-turf overlap is below '
+                         '--drop_low_turf_hi and whose median real-box confidence is below this (0 disables)')
+    ap.add_argument('--drop_low_turf_hi', type=float, default=0.35,
+                    help='median raw-turf overlap threshold used together with --drop_low_turf_conf')
+    ap.add_argument('--drop_empty_grass', type=float, default=0.22,
+                    help='after stitching, drop low-confidence output tracks (median real-box conf < 0.40) whose sampled '
+                         'real boxes have median non-grass pixel fraction below this (0 disables; needs --video)')
     ap.add_argument('--base_runtime', type=float, default=None)
     a = ap.parse_args()
 
@@ -553,6 +561,22 @@ def main():
                     out_frames[k]['tracks'].append(dict(track_id=oid, conf=c_int, bbox=bk, team=r1['team'], interpolated=True))
                     n_interpolated += 1
 
+    # Empty-grass candidates (low median real-box confidence) are sampled here so their frames can be
+    # decoded inside the interpolated-ghost video pass below instead of a second pass over the video.
+    eg_samples = collections.defaultdict(list)  # win_frame -> [(track_id, bbox)]
+    if a.video and a.drop_empty_grass > 0:
+        pre_by_id = collections.defaultdict(list)
+        for fr in out_frames:
+            for t in fr['tracks']:
+                if not t.get('interpolated'):
+                    pre_by_id[t['track_id']].append((fr['win_frame'], t))
+        for tid, rs in pre_by_id.items():
+            if float(np.median([t.get('conf', 1.0) for _, t in rs])) < 0.40:
+                idx = np.unique(np.linspace(0, len(rs) - 1, min(9, len(rs))).round().astype(int))
+                for k in idx:
+                    eg_samples[rs[k][0]].append((tid, rs[k][1]['bbox']))
+    eg_frames = {}  # win_frame -> decoded BGR frame
+
     n_ghost_dropped = 0
     if a.video and a.interp_min_nongrass > 0 and n_interpolated > 0:
         import cv2
@@ -560,15 +584,17 @@ def main():
                        if any(t.get('interpolated') for t in out_frames[i]['tracks'])}
         if need_frames:
             cap = cv2.VideoCapture(a.video)
-            max_wf = max(need_frames)
+            max_wf = max(max(need_frames), max(eg_samples) if eg_samples else 0)
             fi = 0
             while fi <= max_wf:
                 ok = cap.grab()
                 if not ok:
                     break
-                if fi in need_frames:
+                if fi in need_frames or fi in eg_samples:
                     ok2, frame_bgr = cap.retrieve()
-                    if ok2:
+                    if ok2 and fi in eg_samples:
+                        eg_frames[fi] = frame_bgr
+                    if ok2 and fi in need_frames:
                         idx_f = need_frames[fi]
                         kept_t = []
                         for t in out_frames[idx_f]['tracks']:
@@ -583,6 +609,8 @@ def main():
 
     n_lowturf_dropped = 0
     low_turf_output_ids = []
+    turf_frac = collections.defaultdict(list)
+    real_rows = []
     if a.video and a.drop_low_turf > 0:
         real_rows = [t for fr in out_frames for t in fr['tracks'] if not t.get('interpolated')]
         turf_frac = collections.defaultdict(list)
@@ -635,6 +663,72 @@ def main():
                 keep = [t for t in fr['tracks'] if t['track_id'] not in drop]
                 n_lowturf_dropped += len(fr['tracks']) - len(keep)
                 fr['tracks'] = keep
+    # Low-turf + low-confidence off-pitch equipment (reuses the turf overlaps gathered above, no extra decoding).
+    low_turf_conf_output_ids = []
+    if a.drop_low_turf_conf > 0 and turf_frac:
+        conf_by_id = collections.defaultdict(list)
+        for t in real_rows:
+            conf_by_id[t['track_id']].append(float(t.get('conf', 1.0)))
+        low_turf_conf_output_ids = sorted(
+            tid for tid, v in turf_frac.items()
+            if len(v) >= 2 and float(np.median(v)) < a.drop_low_turf_hi
+            and float(np.median(conf_by_id[tid])) < a.drop_low_turf_conf)
+        if low_turf_conf_output_ids:
+            drop = set(low_turf_conf_output_ids)
+            for fr in out_frames:
+                fr['tracks'] = [t for t in fr['tracks'] if t['track_id'] not in drop]
+
+    # Empty-grass tracks: only low-confidence candidates are checked, sampling up to 9 real boxes each,
+    # with all sampled frames decoded in a single sequential grab pass.
+    empty_grass_output_ids = []
+    if a.video and a.drop_empty_grass > 0:
+        real_by_id = collections.defaultdict(list)
+        for i, fr in enumerate(out_frames):
+            for t in fr['tracks']:
+                if not t.get('interpolated'):
+                    real_by_id[t['track_id']].append((fr['win_frame'], t))
+        missing = set()
+        ng = collections.defaultdict(list)
+        cand = {tid: rs for tid, rs in real_by_id.items()
+                if float(np.median([t.get('conf', 1.0) for _, t in rs])) < 0.40}
+        samples = collections.defaultdict(list)  # win_frame -> [(tid, bbox)]
+        for tid, rs in cand.items():
+            idx = np.unique(np.linspace(0, len(rs) - 1, min(9, len(rs))).round().astype(int))
+            for k in idx:
+                samples[rs[k][0]].append((tid, rs[k][1]['bbox']))
+        if samples:
+            import cv2
+            ng = collections.defaultdict(list)
+            missing = {wf for wf in samples if wf not in eg_frames}
+            for wf in samples:
+                if wf in eg_frames:
+                    for tid, bb in samples[wf]:
+                        ng[tid].append(non_grass_fraction(eg_frames[wf], bb))
+            if not missing:
+                samples = {}
+        if missing:
+            cap = cv2.VideoCapture(a.video)
+            max_wf = max(missing)
+            fi = 0
+            while fi <= max_wf:
+                ok = cap.grab()
+                if not ok:
+                    break
+                if fi in missing:
+                    ok2, frame_bgr = cap.retrieve()
+                    if ok2:
+                        for tid, bb in samples[fi]:
+                            ng[tid].append(non_grass_fraction(frame_bgr, bb))
+                fi += 1
+            cap.release()
+        if ng:
+            empty_grass_output_ids = sorted(tid for tid, v in ng.items()
+                                            if v and float(np.median(v)) < a.drop_empty_grass)
+            if empty_grass_output_ids:
+                drop = set(empty_grass_output_ids)
+                for fr in out_frames:
+                    fr['tracks'] = [t for t in fr['tracks'] if t['track_id'] not in drop]
+
     for fr in out_frames:
         for t in fr['tracks']:
             t.pop('_turf', None)
@@ -659,7 +753,9 @@ def main():
                    n_clusters=len(clusters), n_cluster_links=n_cluster_links, n_crops=n_crops,
                    n_links=n_links, n_output_ids=len(new_id), n_interpolated=n_interpolated,
                    n_ghost_dropped=n_ghost_dropped, n_dedup_dropped=n_dedup_dropped,
-                   n_lowturf_dropped=n_lowturf_dropped, low_turf_output_ids=low_turf_output_ids, frames=out_frames), open(a.out, 'w'))
+                   n_lowturf_dropped=n_lowturf_dropped, low_turf_output_ids=low_turf_output_ids,
+                   low_turf_conf_output_ids=low_turf_conf_output_ids, empty_grass_output_ids=empty_grass_output_ids,
+                   frames=out_frames), open(a.out, 'w'))
     print(f"{a.out}: input ids {len(obs)} -> tracklets {len(tracklets)} (splits {n_splits}, clusters {len(clusters)}) "
           f"-> output ids {len(new_id)} (links {n_links}, cluster_links {n_cluster_links}, interp {n_interpolated}, "
           f"ghost_drop {n_ghost_dropped}, dedup_drop {n_dedup_dropped}); "

@@ -58,6 +58,21 @@ def suppress_other_sandwiches(long_runs, sandwich_min_run=50):
     return runs
 
 
+def is_edge_sliver(bboxes, frame_w, edge_px=4.0, min_edge_share=0.90, max_wh=0.25):
+    """True if a track/segment is a thin sliver clipped at the left or right frame edge.
+
+    Such slivers show only part of a person, so their kit colour is unreliable and they must not
+    be labelled REF/GK. Requires edge clipping (x1 <= edge_px or x2 >= frame_w - edge_px) in at
+    least min_edge_share of the boxes and a median width/height ratio <= max_wh."""
+    if not bboxes or not frame_w:
+        return False
+    clipped = sum(1 for b in bboxes if b[0] <= edge_px or b[2] >= frame_w - edge_px)
+    ratios = [(b[2] - b[0]) / (b[3] - b[1]) for b in bboxes if b[3] > b[1]]
+    if not ratios:
+        return False
+    return clipped >= min_edge_share * len(bboxes) and float(np.median(ratios)) <= max_wh
+
+
 def main():
 
     ap = argparse.ArgumentParser()
@@ -127,6 +142,7 @@ def main():
 
     t0 = time.perf_counter()
     cap = cv2.VideoCapture(a.video); feats = {}; i = 0
+    frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 0
     obs = collections.defaultdict(list)  # tid -> list of (frame, j, conf, height)
     heights = []
     while True:
@@ -300,6 +316,24 @@ def main():
         margin = abs(dA - dB) / max(sep, 1e-6)
         return ('A' if dA < dB else 'B'), margin
 
+    def boxes_of(o_seg):
+        return [T['frames'][x[0]]['tracks'][x[1]]['bbox'] for x in o_seg]
+
+    def base_team_label(o_seg, fallback):
+        """Nearest outfield team (A/B) from the segment median kit features, ignoring REF/GK rules."""
+        F = np.array([feats[(x[0], x[1])] for x in o_seg], float)
+        with np.errstate(all='ignore'):
+            med = np.nanmedian(F, axis=0)
+        if np.isnan(med[:3]).any():
+            return fallback if fallback in ('A', 'B') else 'A'
+        dA, dB = team_dists(med[:3], med[3:6])
+        return 'A' if dA < dB else 'B'
+
+    def guard_edge_sliver(label, o_seg, fallback):
+        if label == 'other' and is_edge_sliver(boxes_of(o_seg), frame_w):
+            return base_team_label(o_seg, fallback)
+        return label
+
     for tid in tids:
         o = sorted(obs[tid], key=lambda x: x[0])
         k0 = idx_of[tid]
@@ -359,11 +393,12 @@ def main():
         if not valid_cuts:
             sid = tid
             if is_other[k0]:
-                seg_label[sid] = 'other'
+                seg_label[sid] = guard_edge_sliver('other', o, v1_team[tid])
             else:
                 # Use upper+lower kit summary for team assignment (helps dark-shirt players with bare arms)
                 sl, _ = seg_summary_label(o, v1_team[tid])
                 seg_label[sid] = sl if sl in ('A', 'B') else v1_team[tid]
+                seg_label[sid] = guard_edge_sliver(seg_label[sid], o, v1_team[tid])
             for x in o: seg_of_box[(x[0], x[1])] = sid
             continue
 
@@ -373,7 +408,7 @@ def main():
             sid = tid if s_i == 0 else next_id
             if s_i > 0: next_id += 1; new_ids.append(sid)
             sl, _ = seg_summary_label(o[s0:e0], v1_team[tid])
-            seg_label[sid] = sl
+            seg_label[sid] = guard_edge_sliver(sl, o[s0:e0], v1_team[tid])
             for x in o[s0:e0]:
                 seg_of_box[(x[0], x[1])] = sid
         splits.append(dict(track=tid, cuts_at_frames=[int(o[c][0]) for c in valid_cuts], new_ids=new_ids))

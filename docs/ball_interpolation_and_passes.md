@@ -120,3 +120,67 @@ Neither stage adds noticeable overhead to primary detection and player tracking 
 ## Conclusion
 
 Short-gap interpolation improves or preserves labelled ball recall on the held-out sets and all three clips. Errors fall on the held-out sets and Clip 1, stay level on Clip 2, and rise by one on Clip 3. However, the rule-based event tagger is not reliable: only 2 of the 10 Clip 1 events looked genuine on visual inspection. PR #5 is therefore left open and not merged, for two reasons: the pass/turnover tagger does not yet produce clean, visually verified events on Clip 1, and Clip 3 gains one labelled error. It can be reconsidered once possession assignment handles crowded groups and track ID handoffs.
+
+## Follow-up: scoreboard persistence filter, exclusion polygon and carrier-coupled interpolation
+
+Three optional steps were added to `src/ball_postprocess.py`. All are disabled by default, leaving default outputs identical to earlier runs across all three clips.
+
+### CLI Usage for Follow-up Features
+
+```bash
+python src/ball_postprocess.py --inp outputs/ball_track.json --out outputs/ball_track_pp.json --persist
+python src/ball_postprocess.py --inp outputs/ball_track.json --out outputs/ball_track_pp.json --exclude_poly configs/scoreboard_polygon.json
+python src/ball_postprocess.py --inp outputs/ball_track.json --out outputs/ball_track_pp.json --carrier_tracks outputs/tracks_stitched.json
+```
+
+### Static Persistence Filter (`--persist`)
+
+Detections are grouped into chains when consecutive points arrive within `--persist_link` samples (default `2`) and `--persist_px` px (default `2`) of the chain anchor. Chains spanning at least `--persist_frames` frames (default `10`) with at least `--persist_min_dets` detections (default `3`) are pruned.
+
+| Set | Post-processed baseline | With `--persist` |
+| :--- | :--- | :--- |
+| Home Set A (5 fps) | 110/180 hits, 5 errors | 93/180 hits, 5 errors |
+| Home Set B (5 fps) | 14/25 hits, 1 error | 14/25 hits, 1 error |
+| Away Set (5 fps) | 24/49 hits, 13 errors | 24/49 hits, 13 errors |
+| Clip 1 (30 fps) | 107/130 hits, 3 errors, 72.3% cov | 99/130 hits, 3 errors, 66.9% cov (49 dropped) |
+| Clip 2 (30 fps) | 101/119 hits, 3 errors, 71.5% cov | 99/119 hits, 3 errors, 69.7% cov (11 dropped) |
+| Clip 3 (30 fps) | 82/122 hits, 1 error, 56.8% cov | 82/122 hits, 1 error, 56.8% cov (0 dropped) |
+
+The filter missed the Clip 1 scoreboard false detections entirely. The 16 scoreboard detections split across an isolated 7-frame run (frames 937 to 943), a drifting run of 33 px across frames 117 to 124, and single-frame detections. None met the 10-frame threshold. Lowering `--persist_frames` to `7` dropped the scoreboard run and lowered Clip 1 errors to 2, but dropped 103 valid detections and cut hits to 91/130 (61.7% coverage). Setting `--persist_min_dets 2` on 5 fps inputs dropped Home Set A to 85/180. Slow-moving or stationary balls during dribbles and restarts trigger the filter, leading to unwanted drops.
+
+### Static Exclusion Polygon (`--exclude_poly`)
+
+Broadcast-specific areas can be masked out using JSON coordinate bounds (for example, `{"polygons": [[[60, 350], [160, 350], [160, 420], [60, 420]]]}`).
+
+| Clip | Post-processed baseline | With `--exclude_poly` |
+| :--- | :--- | :--- |
+| Clip 1 | 107/130 hits, 3 errors, 72.3% cov | 107/130 hits, 1 error, 70.8% cov |
+| Clip 2 | 101/119 hits, 3 errors, 71.5% cov | 101/119 hits, 3 errors, 71.5% cov (unchanged) |
+| Clip 3 | 82/122 hits, 1 error, 56.8% cov | 82/122 hits, 1 error, 56.8% cov (unchanged) |
+
+A tailored polygon removed all 16 scoreboard detections on Clip 1 with no labelled hit lost, removing 2 of the 3 errors.
+
+### Carrier-Coupled Dribble Interpolation (`--carrier_tracks`)
+
+When filling gaps up to `--carrier_max_gap` frames (default `5`), if both bounding frames find the ball within `--carrier_radius` box heights (default `0.6`) of the feet of the same player track, positions are shifted via `--carrier_blend` (default `1.0`) toward the foot position plus the interpolated ball-to-foot offset.
+
+| Clip | Post-processed baseline | With `--carrier_tracks` | Moved frames |
+| :--- | :--- | :--- | :--- |
+| Clip 1 | 107/130 hits, 3 errors | 107/130 hits, 3 errors | 17 filled frames moved (5 labelled) |
+| Clip 2 | 101/119 hits, 3 errors | 101/119 hits, 3 errors | 2 filled frames moved (0 labelled) |
+| Clip 3 | 82/122 hits, 1 error | 82/122 hits, 1 error | 10 filled frames moved (1 labelled) |
+
+Hit and error metrics remained unchanged across all clips. On the 6 labelled frames that shifted, the ground truth error distances moved from 0.7 to 4.4, 3.7 to 4.4, 4.2 to 2.7, 1.7 to 3.3, 1.7 to 2.9 px (Clip 1) and 0.1 to 3.4 px (Clip 3). All stayed inside the 15 px hit limit, but mean distance on those frames rose from 2.0 px linear to 3.5 px coupled. Varying `--carrier_radius` (`0.8`, `1.0`) or setting `--carrier_blend 0.5` produced identical hit/error counts.
+
+Downstream event counts shifted minimally: Clip 1 remained at 10 (9 with `--persist`, 10 with `--exclude_poly`), Clip 2 went from 11 to 10 with carrier coupling, and Clip 3 remained at 12. These events were not re-checked visually; the earlier visual check found only 2 of the 10 Clip 1 events genuine.
+
+### Runtime
+
+Benchmarked on CPU for Clip 1:
+* Baseline post-processing: 0.9 ms
+* Post-processing with `--carrier_tracks`: 1.3 ms
+* Post-processing with `--persist`: 13 ms
+
+### Conclusion
+
+The persistence filter is not recommended because true balls in low-motion states are pruned and default settings miss the Clip 1 scoreboard cluster. The static exclusion polygon successfully removes the Clip 1 scoreboard cluster without losing labelled hits, but requires per-broadcast configuration. Carrier-coupled interpolation shows neutral overall detection metrics and marginally increased error on the few labelled frames it adjusted. The pull request stays open because pass and turnover event tagging remains noisy.

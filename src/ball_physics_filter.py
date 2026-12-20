@@ -202,15 +202,139 @@ def interpolate_short_gaps(track, max_gap=6, max_speed=30.0, min_anchor_conf=0.0
     return out, filled
 
 
+
+
+def _point_in_poly(x, y, poly):
+    """Ray-casting point-in-polygon test (pure Python/NumPy, no OpenCV dependency)."""
+    inside = False
+    n = len(poly)
+    if n < 3:
+        return False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) + 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def load_exclude_polygons(path):
+    """Load exclusion polygons JSON: {"polygons": [[[x, y], ...], ...]}."""
+    data = json.load(open(path))
+    return data.get('polygons', [])
+
+
+def apply_exclude_polygons(track, polygons):
+    """Drop detections falling inside any exclusion polygon."""
+    if not polygons:
+        return dict(track), []
+    out = {}
+    removed = []
+    for f, v in track.items():
+        if v is not None and any(_point_in_poly(v[0], v[1], poly) for poly in polygons):
+            out[f] = None
+            removed.append(f)
+        else:
+            out[f] = v
+    return out, sorted(removed)
+
+
+def accept_low_conf_candidates(locked, candidates, frames=None, low_conf=0.12, high_conf=0.25,
+                               interior_max_gap=15, interior_gate=30.0,
+                               ext_steps=1, ext_gate=25.0, max_speed=85.0, polygons=None):
+    """Accept low-confidence ball candidates only when tightly consistent with a locked track."""
+    frames = sorted(locked) if frames is None else sorted(frames)
+    step = _infer_step(frames)
+    out = dict(locked)
+    added = []
+    polygons = polygons or []
+
+    def valid_cands(f):
+        out_c = []
+        for x, y, cn in candidates.get(f, []):
+            if not (low_conf <= cn < high_conf):
+                continue
+            if polygons and any(_point_in_poly(x, y, poly) for poly in polygons):
+                continue
+            out_c.append((float(x), float(y), float(cn)))
+        return out_c
+
+    det = [f for f in frames if out.get(f) is not None]
+    for a, b in zip(det, det[1:]):
+        gap = (b - a) // step - 1
+        if gap <= 0 or gap > interior_max_gap:
+            continue
+        pa, pb = out[a], out[b]
+        if float(np.hypot(pb[0] - pa[0], pb[1] - pa[1])) / max(b - a, 1) > max_speed:
+            continue
+        for f in range(a + step, b, step):
+            cs = valid_cands(f)
+            if not cs:
+                continue
+            t = (f - a) / (b - a)
+            px = pa[0] + t * (pb[0] - pa[0])
+            py = pa[1] + t * (pb[1] - pa[1])
+            best = min(
+                ((float(np.hypot(x - px, y - py)), (x, y, cn)) for x, y, cn in cs if np.hypot(x - px, y - py) <= interior_gate),
+                default=None,
+                key=lambda z: z[0],
+            )
+            if best is not None:
+                out[f] = best[1]
+                added.append(f)
+
+    for direction in (1, -1):
+        for _ in range(ext_steps):
+            step_added = False
+            det = [f for f in frames if out.get(f) is not None]
+            for idx, f0 in enumerate(det):
+                fn = f0 + direction * step
+                if fn not in out or out[fn] is not None:
+                    continue
+                p0 = out[f0]
+                vx = vy = 0.0
+                prev_idx = idx - direction
+                if 0 <= prev_idx < len(det):
+                    fp = det[prev_idx]
+                    df = f0 - fp
+                    if 0 < abs(df) <= 2 * step:
+                        pp = out[fp]
+                        vx = (p0[0] - pp[0]) / df
+                        vy = (p0[1] - pp[1]) / df
+                        if float(np.hypot(vx, vy)) > max_speed:
+                            vx = vy = 0.0
+                px = p0[0] + vx * (direction * step)
+                py = p0[1] + vy * (direction * step)
+                cs = valid_cands(fn)
+                best = min(
+                    ((float(np.hypot(x - px, y - py)), (x, y, cn)) for x, y, cn in cs if np.hypot(x - px, y - py) <= ext_gate),
+                    default=None,
+                    key=lambda z: z[0],
+                )
+                if best is not None:
+                    out[fn] = best[1]
+                    added.append(fn)
+                    step_added = True
+            if not step_added:
+                break
+
+    return out, sorted(set(added))
+
+
 def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=3, spike_dev=120.0,
                       spike_win=15, relock_min_frames=2, relock_max_gap=4, gap_relock=10,
                       relock_dist=150.0, interp_max_gap=0, interp_max_speed=30.0,
-                      interp_min_conf=0.0, frames=None):
-    """Run max-speed + bounce-back + re-lock filter, spike post-pass, and optional short-gap interpolation."""
+                      interp_min_conf=0.0, exclude_polygons=None, low_conf_candidates=None,
+                      low_conf=0.12, high_conf=0.25, low_conf_max_gap=15, low_conf_gate=30.0,
+                      low_conf_ext_steps=1, low_conf_ext_gate=25.0, frames=None):
+    """Run optional polygon exclusion, physics filter, optional low-conf recovery, and short-gap interpolation."""
     frames = sorted(track) if frames is None else sorted(frames)
     step = _infer_step(frames)
+    t0_track, rem_poly = apply_exclude_polygons(track, exclude_polygons)
     t1, rem_speed = filter_speed_and_relock(
-        track,
+        t0_track,
         max_speed=max_speed,
         bounce_lookahead=bounce_lookahead,
         relock_min_frames=relock_min_frames,
@@ -226,6 +350,29 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
         spike_win=max(spike_win, 3 * step),
         max_speed=max_speed,
     )
+    low_added = []
+    if low_conf_candidates:
+        t2, low_added = accept_low_conf_candidates(
+            t2,
+            low_conf_candidates,
+            frames=frames,
+            low_conf=low_conf,
+            high_conf=high_conf,
+            interior_max_gap=low_conf_max_gap,
+            interior_gate=low_conf_gate,
+            ext_steps=low_conf_ext_steps,
+            ext_gate=low_conf_ext_gate,
+            max_speed=max_speed,
+            polygons=exclude_polygons,
+        )
+        t2, rem_spike2 = reject_bounce_spikes(
+            t2,
+            max_spike_len=max_spike_len,
+            spike_dev=spike_dev,
+            spike_win=max(spike_win, 3 * step),
+            max_speed=max_speed,
+        )
+        rem_spike = sorted(set(rem_spike) | set(rem_spike2))
     t3, filled = interpolate_short_gaps(
         t2,
         max_gap=interp_max_gap,
@@ -235,10 +382,13 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
     )
     stats = dict(
         n_input=sum(1 for f in frames if track.get(f) is not None),
+        n_removed_poly=len(rem_poly),
         n_removed_speed=len(rem_speed),
         n_removed_spike=len(rem_spike),
+        n_low_conf_recovered=len(low_added),
         n_interpolated=len(filled),
         n_output=sum(1 for f in frames if t3.get(f) is not None),
+        removed_poly_frames=rem_poly,
         removed_speed_frames=rem_speed,
         removed_spike_frames=rem_spike,
     )
@@ -261,6 +411,10 @@ def main():
     ap.add_argument('--interp_max_gap', type=int, default=6, help='max missing gap (frames) to linearly interpolate (0 disables)')
     ap.add_argument('--interp_max_speed', type=float, default=30.0, help='max implied speed (px/frame) for short-gap interpolation')
     ap.add_argument('--interp_min_conf', type=float, default=0.0, help='min anchor confidence for short-gap interpolation')
+    ap.add_argument('--exclude_poly', default=None, help='JSON file with static exclusion polygons (e.g. scoreboard)')
+    ap.add_argument('--low_conf_cands', default=None, help='optional JSON {"frames": [{"frame": i, "cands": [[x,y,conf], ...]}]}')
+    ap.add_argument('--low_conf', type=float, default=0.12, help='min confidence for trajectory-gated low-conf recovery')
+    ap.add_argument('--low_conf_gate', type=float, default=30.0, help='spatial gate (px) for interior low-conf recovery')
     a = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -272,8 +426,18 @@ def main():
         b = d.get('ball')
         track[f] = (float(b[0]), float(b[1]), float(d.get('conf', 1.0))) if b else None
 
+    polygons = load_exclude_polygons(a.exclude_poly) if a.exclude_poly else None
+    low_cands = None
+    if a.low_conf_cands:
+        lc_data = json.load(open(a.low_conf_cands))
+        low_cands = {int(d['frame']): [tuple(c) for c in d.get('cands', [])] for d in lc_data.get('frames', [])}
+
     out_track, stats = filter_ball_track(
         track,
+        exclude_polygons=polygons,
+        low_conf_candidates=low_cands,
+        low_conf=a.low_conf,
+        low_conf_gate=a.low_conf_gate,
         max_speed=a.max_speed,
         bounce_lookahead=a.bounce_lookahead,
         max_spike_len=a.max_spike_len,

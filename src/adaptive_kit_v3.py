@@ -1,38 +1,12 @@
 #!/usr/bin/env python3
-"""Adaptive per-game kit classifier v3: v1 team clustering + REF/GK bucket from distance to both team centroids,
-goalkeeper colour rule, and splitting of tracks that switch between REF/GK and a team.
+"""Adaptive per-game kit classifier v3.1: upper+lower kit clustering, domain-accurate REF/GK bucket
+(neon yellow / neon pink-red officials and teal-cyan goalkeepers, strictly far from both outfield team centroids),
+and general mid-track team-flip + REF/GK-flip splitting.
 
 Input should be the on-field tracks from pitch_mask.py, so off-field objects do not take part in the clustering.
 
 python adaptive_kit_v3.py --tracks tracks_onfield.json --video clip.mp4 --out teams_v3.json \
     --out_tracks tracks_v3split.json --out_teams_split teams_v3split.json
-
-Steps 1-3 are identical to frozen adaptive_kit.py (v1): turf-masked shirt Lab per box, per-track median, k-means k=2
-(20 restarts, seed 0) on standard-scaled shirt Lab of fit tracks (length >= min_len, median height 0.6-1.6x median).
-A = darker cluster, B = lighter cluster.
-
-4. REF/GK bucket 'other'. Team centroids are the length-weighted mean shirt Lab of each cluster's fit tracks after
-   dropping extreme members (distance to own centre > median + 3 MAD). Distances use the v1 standard-scaled Lab space.
-   A track is 'other' if it is far from BOTH centroids (min distance > OTHER_D x centroid separation) AND its shirt is
-   yellow-type (b > max team b + YELLOW_DB, bright yellow umpire shirts).
-   A track is also 'other' (goalkeeper) if its median shirt saturation >= GK_S, the median hue of its saturated shirt
-   pixels is within [GK_HUE_LO, GK_HUE_HI] (teal / cyan), its Lab a <= GK_A, and it has at least GK_MIN_LEN boxes.
-   Goalkeepers must wear a colour different from all outfield players; blue outfield shirts have hue >= 107 and a
-   clearly positive a, and white shirts are unsaturated.
-5. REF/GK <-> team splitting. Each box is flagged REF/GK if its own shirt colour is yellow-type or goalkeeper-type;
-   boxes without a usable shirt colour take the nearest known value. The flags are smoothed by majority over +-3
-   observations. A track is split only if it is REF/GK as a whole, is not a goalkeeper, changes between REF/GK and a
-   team exactly once, both runs last >= OTHER_SPLIT_RUN observations, and the team-side part is not still far from both
-   team centroids. This catches a track that follows an official and then jumps to a player. There is no general
-   team A <-> team B flip splitting.
-6. Segment label = 'other' if the segment is REF/GK, else the v1 track label for unsplit tracks, else the segment's
-   majority nearest-team vote.
-
-Outputs:
-  --out            teams aligned with the INPUT track file (per box segment labels), plus diagnostics.
-  --out_tracks     split track file (same boxes, ids split at flips) for stitch_tracks.py.
-  --out_teams_split teams aligned with --out_tracks, for stitch_tracks.py --team_json (only same-label tracklets stitch,
-                   so 'other' never merges into A or B).
 """
 import argparse, json, time, collections
 import cv2, numpy as np
@@ -42,15 +16,21 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--tracks', required=True); ap.add_argument('--video', required=True); ap.add_argument('--out', required=True)
 ap.add_argument('--out_tracks', default=None); ap.add_argument('--out_teams_split', default=None)
 ap.add_argument('--min_len', type=int, default=10)
-ap.add_argument('--smooth_win', type=int, default=7)
+ap.add_argument('--smooth_win', type=int, default=9)
 ap.add_argument('--other_d', type=float, default=0.6)
-ap.add_argument('--yellow_db', type=float, default=10.0)
+ap.add_argument('--other_min_len', type=int, default=8, help='minimum observations for a track to be labelled REF/GK')
+ap.add_argument('--yellow_db', type=float, default=12.0, help='Lab b* margin above max outfield team centroid for yellow officials')
+ap.add_argument('--pink_da', type=float, default=15.0, help='Lab a* margin above max outfield team centroid for pink/red officials')
+ap.add_argument('--official_sat', type=float, default=45.0, help='minimum median HSV saturation for yellow/pink officials')
 ap.add_argument('--gk_s', type=float, default=60.0)
 ap.add_argument('--gk_hue_lo', type=float, default=86.0)
 ap.add_argument('--gk_hue_hi', type=float, default=109.0)
 ap.add_argument('--gk_a', type=float, default=1.0)
 ap.add_argument('--gk_min_len', type=int, default=10)
-ap.add_argument('--other_split_run', type=int, default=8, help='split a track where REF/GK and team labels each hold for this many observations')
+ap.add_argument('--lower_weight', type=float, default=0.45, help='weight of lower-kit (skirt/shorts) Lab features in A/B team voting')
+ap.add_argument('--other_split_run', type=int, default=8, help='min smoothed run length to split REF/GK <-> team')
+ap.add_argument('--team_split_run', type=int, default=25, help='min smoothed run length to split Team A <-> Team B')
+ap.add_argument('--team_split_margin', type=float, default=0.35, help='min centroid distance margin (in sep units) to confirm an A <-> B split')
 a = ap.parse_args()
 
 T = json.load(open(a.tracks))
@@ -58,7 +38,7 @@ by = {f['win_frame']: f['tracks'] for f in T['frames']}
 
 def region_feat(img, mask_ok, y0, y1, x0, x1):
     c = img[y0:y1, x0:x1]; m = mask_ok[y0:y1, x0:x1]
-    if c.size == 0 or m.sum() < 0.2 * m.size:
+    if c.size == 0 or m.sum() < 0.15 * m.size:
         return [np.nan, np.nan, np.nan]
     px = c[m].astype(float)
     return [float(np.median(px[:, 0])), float(np.median(px[:, 1])) - 128, float(np.median(px[:, 2])) - 128]
@@ -75,11 +55,14 @@ def box_feat(f, b):
     ok = green == 0
     lab = cv2.cvtColor(c, cv2.COLOR_BGR2Lab)
     h, w = c.shape[:2]
-    up = region_feat(lab, ok, int(.15 * h), max(int(.15 * h) + 1, int(.45 * h)), int(.25 * w), max(int(.25 * w) + 1, int(.75 * w)))
-    lo = region_feat(lab, ok, int(.50 * h), max(int(.50 * h) + 1, int(.72 * h)), int(.25 * w), max(int(.25 * w) + 1, int(.75 * w)))
-    hs = hsv[int(.15 * h):max(int(.15 * h) + 1, int(.45 * h)), int(.25 * w):max(int(.25 * w) + 1, int(.75 * w))]
-    hs_ok = ok[int(.15 * h):max(int(.15 * h) + 1, int(.45 * h)), int(.25 * w):max(int(.25 * w) + 1, int(.75 * w))]
-    if hs.size == 0 or hs_ok.sum() < 0.2 * hs_ok.size:
+    y_u0, y_u1 = int(.15 * h), max(int(.15 * h) + 1, int(.45 * h))
+    y_l0, y_l1 = int(.50 * h), max(int(.50 * h) + 1, int(.72 * h))
+    x_0, x_1 = int(.25 * w), max(int(.25 * w) + 1, int(.75 * w))
+    up = region_feat(lab, ok, y_u0, y_u1, x_0, x_1)
+    lo = region_feat(lab, ok, y_l0, y_l1, x_0, x_1)
+    hs = hsv[y_u0:y_u1, x_0:x_1]
+    hs_ok = ok[y_u0:y_u1, x_0:x_1]
+    if hs.size == 0 or hs_ok.sum() < 0.15 * hs_ok.size:
         hue_sat = [np.nan, np.nan]
     else:
         px = hs[hs_ok].astype(float)
@@ -118,9 +101,11 @@ meta_n = np.array([m['n'] for m in meta])
 X = X[:, :6]
 for c in range(X.shape[1]):
     col = X[:, c]; med = np.nanmedian(col); col[np.isnan(col)] = med
-med_h = float(np.median(heights))
+med_h = float(np.median(heights)) if heights else 100.0
 fit = np.array([m['n'] >= a.min_len and 0.6 * med_h <= m['h'] <= 1.6 * med_h for m in meta])
 if fit.sum() < 4: fit = np.ones(len(meta), bool)
+
+# Upper-shirt standardized space for primary 2-team clustering & REF/GK outlier detection
 S = X[:, :3]
 mu, sd = S[fit].mean(0), S[fit].std(0); sd = np.where(sd > 1e-6, sd, 1.0)
 Z = (S - mu) / sd
@@ -131,126 +116,190 @@ dark = int(np.argmin(shirtL))
 team_name = {dark: 'A', 1 - dark: 'B'}
 v1_team = {meta[k]['tid']: team_name[lab[k]] for k in range(len(meta))}
 
-# ---- 4. outlier bucket
+# ---- 4. robust team centroids (upper shirt AND lower kit) + REF/GK bucket
 def wmean(P, w):
     return (P * w[:, None]).sum(0) / max(w.sum(), 1e-9)
 W = np.array([m['n'] for m in meta], float)
 cent = {}
+cent_lo = {}
+L_all = X[:, 3:6]
+mu_lo, sd_lo = L_all[fit].mean(0), L_all[fit].std(0); sd_lo = np.where(sd_lo > 1e-6, sd_lo, 1.0)
 for c in (0, 1):
     m = (lab == c) & fit
     cc = wmean(S[m], W[m])
     d = np.linalg.norm((S[m] - cc) / sd, axis=1)
     md = np.median(d); mad = np.median(np.abs(d - md)) * 1.4826
     idx = np.where(m)[0][d <= md + 3 * max(mad, 1e-6)]
+    if len(idx) == 0: idx = np.where(m)[0]
     cent[c] = wmean(S[idx], W[idx])
+    cent_lo[c] = wmean(L_all[idx], W[idx])
+
 Cs = {c: (cent[c] - mu) / sd for c in (0, 1)}
-sep = float(np.linalg.norm(Cs[0] - Cs[1]))
+Cs_lo = {c: (cent_lo[c] - mu_lo) / sd_lo for c in (0, 1)}
+A_c, B_c = Cs[dark], Cs[1 - dark]
+A_lo, B_lo = Cs_lo[dark], Cs_lo[1 - dark]
+sep = float(np.linalg.norm(A_c - B_c))
+
 d0 = np.linalg.norm(Z - Cs[0], axis=1); d1 = np.linalg.norm(Z - Cs[1], axis=1)
 dmin = np.minimum(d0, d1)
 a_max = max(cent[0][1], cent[1][1]); b_max = max(cent[0][2], cent[1][2])
-yellow = S[:, 2] > b_max + a.yellow_db
+
 far = dmin > a.other_d * sep
-is_other = far & yellow   # yellow-type officials; goalkeepers are added below
-
-# v3 goalkeeper rule. By the rules a goalkeeper wears a colour different from every outfield player, and keepers
-# also wear a helmet and leg pads. Keepers seen here wear teal / cyan kit (dark or light), whose shirt hue sits in a
-# narrow band (about 86 to 104 in OpenCV hue) with clear saturation, while blue outfield shirts have hue >= 107 and
-# white shirts are unsaturated. A track is a keeper when its median shirt saturation >= GK_S, its median hue of
-# saturated shirt pixels is within [GK_HUE_LO, GK_HUE_HI], and its Lab a is <= GK_A (teal is neutral or greenish in a,
-# blue shirts are reddish in a).
+yellow = (S[:, 2] > b_max + a.yellow_db) & (HS[:, 1] >= a.official_sat) & (meta_n >= a.other_min_len)
+pink = (S[:, 1] > a_max + a.pink_da) & (HS[:, 1] >= a.official_sat) & (meta_n >= a.other_min_len)
 gk = (HS[:, 1] >= a.gk_s) & (HS[:, 0] >= a.gk_hue_lo) & (HS[:, 0] <= a.gk_hue_hi) & (S[:, 1] <= a.gk_a) & (meta_n >= a.gk_min_len)
-is_other = is_other | gk
-other_kind = {meta[k]['tid']: ('goalkeeper' if gk[k] else 'yellow') for k in range(len(meta)) if is_other[k]}
 
-# ---- 5. per-box labels + REF/GK <-> team splitting (v3; no general team-flip splitting)
+is_other = (far & (yellow | pink)) | (far & gk)
+other_kind = {}
+for k in range(len(meta)):
+    if not is_other[k]: continue
+    tid = meta[k]['tid']
+    if gk[k]: other_kind[tid] = 'goalkeeper'
+    elif pink[k]: other_kind[tid] = 'pink'
+    else: other_kind[tid] = 'yellow'
+
+# ---- 5. per-box 3-class labels + general mid-track team-flip & REF/GK-flip splitting
 idx_of = {meta[k]['tid']: k for k in range(len(meta))}
 h = a.smooth_win // 2
-seg_of_box = {}   # (frame, j) -> segment id
-seg_label = {}    # segment id -> label
+seg_of_box = {}
+seg_label = {}
 next_id = max(tids) + 1 if tids else 1
 splits = []
-A_c, B_c = Cs[dark], Cs[1 - dark]
-R = a.other_split_run
+lw = a.lower_weight
 
-def box_other_flags(o):
-    """per observation: 2 = yellow-type official, 3 = goalkeeper colour, 0 = neither (raw, unsmoothed)"""
+def team_dists(up3, lo3):
+    zu = (up3 - mu) / sd
+    dA = float(np.linalg.norm(zu - A_c))
+    dB = float(np.linalg.norm(zu - B_c))
+    if lw > 0 and not np.isnan(lo3).any():
+        zl = (lo3 - mu_lo) / sd_lo
+        dA = float(np.hypot(dA, lw * np.linalg.norm(zl - A_lo)))
+        dB = float(np.hypot(dB, lw * np.linalg.norm(zl - B_lo)))
+    return dA, dB
+
+def box_class_seq(o):
+    """Per observation: 0='A', 1='B', 2='other', -1=unknown."""
     out = []
     for x in o:
         fv = feats[(x[0], x[1])]
-        yel = (not np.isnan(fv[2])) and fv[2] > b_max + a.yellow_db
+        up3 = np.array(fv[:3], float)
+        lo3 = np.array(fv[3:6], float)
         hue, sat = fv[6], fv[7]
-        gkk = (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi \
-            and (not np.isnan(fv[1])) and fv[1] <= a.gk_a
-        out.append(2 if yel else (3 if gkk else 0))
-    return np.array(out)
+        if np.isnan(up3).any():
+            out.append(-1); continue
+        zu = (up3 - mu) / sd
+        dm = min(float(np.linalg.norm(zu - A_c)), float(np.linalg.norm(zu - B_c)))
+        is_far = dm > a.other_d * sep
+        sat_ok = (not np.isnan(sat)) and sat >= a.official_sat
+        yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db)
+        pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da)
+        gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a
+        if yel or pnk or gkk:
+            out.append(2)
+        else:
+            dA, dB = team_dists(up3, lo3)
+            out.append(0 if dA < dB else 1)
+    return np.array(out, int)
+
+def seg_summary_label(o_seg, fallback):
+    """Classify a segment using its median upper+lower kit features and REF/GK colour rules."""
+    F = np.array([feats[(x[0], x[1])] for x in o_seg], float)
+    with np.errstate(all='ignore'):
+        med = np.nanmedian(F, axis=0)
+    up3, lo3 = med[:3], med[3:6]
+    hue, sat = med[6], med[7]
+    if np.isnan(up3).any():
+        return fallback, 0.0
+    zu = (up3 - mu) / sd
+    dAu = float(np.linalg.norm(zu - A_c)); dBu = float(np.linalg.norm(zu - B_c))
+    dm = min(dAu, dBu)
+    is_far = dm > a.other_d * sep
+    sat_ok = (not np.isnan(sat)) and sat >= a.official_sat
+    yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db) and len(o_seg) >= a.other_min_len
+    pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da) and len(o_seg) >= a.other_min_len
+    gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a and len(o_seg) >= a.gk_min_len
+    if yel or pnk or gkk:
+        return 'other', dm / max(sep, 1e-6)
+    dA, dB = team_dists(up3, lo3)
+    margin = abs(dA - dB) / max(sep, 1e-6)
+    return ('A' if dA < dB else 'B'), margin
 
 for tid in tids:
     o = sorted(obs[tid], key=lambda x: x[0])
     k0 = idx_of[tid]
-    raw = box_other_flags(o)
-    # boxes without a usable shirt colour are unknown: they take the nearest known value
-    valid = np.array([not np.isnan(feats[(x[0], x[1])][2]) for x in o])
-    isoth = (raw > 0).astype(int)
+    raw = box_class_seq(o)
+    valid = raw >= 0
     if valid.any() and not valid.all():
         vk = np.where(valid)[0]
         for q in np.where(~valid)[0]:
-            isoth[q] = isoth[vk[np.argmin(np.abs(vk - q))]]
-    # smooth: majority over +-h observations, yellow/keeper counted together as REF/GK
-    sm = np.array([int(np.mean(isoth[max(0, q - h):q + h + 1]) >= 0.5) for q in range(len(o))])
-    # confident runs: a box is confident only if it agrees with its smoothed value and ... use runs of smoothed labels
+            raw[q] = raw[vk[np.argmin(np.abs(vk - q))]]
+    elif not valid.any():
+        raw[:] = 0 if v1_team[tid] == 'A' else 1
+
+    # Smooth 3-class sequence by majority vote over +-h
+    sm = np.empty_like(raw)
+    for q in range(len(o)):
+        w = raw[max(0, q - h):q + h + 1]
+        vals, cnts = np.unique(w, return_counts=True)
+        sm[q] = vals[int(np.argmax(cnts))]
+
+    # Collect contiguous runs
     runs = []
     for q, v in enumerate(sm):
         if runs and runs[-1][0] == v: runs[-1][2] = q
         else: runs.append([int(v), q, q])
-    long_runs = [r for r in runs if r[2] - r[1] + 1 >= R]
-    cuts = []
-    for r0, r1 in zip(long_runs, long_runs[1:]):
-        if r0[0] != r1[0]:
-            cuts.append(r1[1])
-    if gk[k0] or not is_other[k0] or len(cuts) != 1:
-        cuts = []  # split only a track that is REF/GK as a whole and changes REF/GK <-> team exactly once
-    if not cuts:
+
+    # Keep runs long enough to represent a real identity switch
+    long_runs = []
+    for r in runs:
+        rlen = r[2] - r[1] + 1
+        req = a.other_split_run if r[0] == 2 else a.team_split_run
+        if rlen >= req:
+            if long_runs and long_runs[-1][0] == r[0]:
+                long_runs[-1][2] = r[2]
+            else:
+                long_runs.append(list(r))
+
+    # Candidate cuts between adjacent long runs of different classes
+    cand_cuts = [r1[1] for r0, r1 in zip(long_runs, long_runs[1:]) if r0[0] != r1[0]]
+    # Validate cuts by checking each resulting segment's median colour
+    valid_cuts = []
+    if cand_cuts:
+        # Greedily keep cuts where left and right segments genuinely classify differently with margin
+        pts = [0] + cand_cuts + [len(o)]
+        cur_start = 0
+        for idx_c in range(len(cand_cuts)):
+            c_pos = cand_cuts[idx_c]
+            next_end = pts[idx_c + 2]
+            lab_l, mar_l = seg_summary_label(o[cur_start:c_pos], v1_team[tid])
+            lab_r, mar_r = seg_summary_label(o[c_pos:next_end], v1_team[tid])
+            if lab_l != lab_r:
+                # For A <-> B flips, require clear centroid margin on both sides so shadows/occlusions don't over-split
+                if 'other' in (lab_l, lab_r) or (mar_l >= a.team_split_margin and mar_r >= a.team_split_margin):
+                    valid_cuts.append(c_pos)
+                    cur_start = c_pos
+
+    if not valid_cuts:
         sid = tid
-        seg_label[sid] = 'other' if is_other[k0] else v1_team[tid]
+        if is_other[k0]:
+            seg_label[sid] = 'other'
+        else:
+            # Use upper+lower kit summary for team assignment (helps dark-shirt players with bare arms)
+            sl, _ = seg_summary_label(o, v1_team[tid])
+            seg_label[sid] = sl if sl in ('A', 'B') else v1_team[tid]
         for x in o: seg_of_box[(x[0], x[1])] = sid
         continue
-    if cuts:
-        c0 = cuts[0]
-        for s0, e0 in ((0, c0), (c0, len(o))):
-            if int((sm[s0:e0] == 1).sum()) * 2 > (e0 - s0):
-                continue
-            F = np.array([feats[(x[0], x[1])][:3] for x in o[s0:e0]], float)
-            with np.errstate(all='ignore'):
-                med = np.nanmedian(F, axis=0)
-            if np.isnan(med).any():
-                cuts = []; break
-            z = (med - mu) / sd
-            dm = min(np.linalg.norm(z - Cs[0]), np.linalg.norm(z - Cs[1]))
-            if dm > a.other_d * sep:
-                cuts = []; break  # the team-side part is still far from both team centroids: no real switch
-    bounds = [0] + cuts + [len(o)]
+
+    bounds = [0] + valid_cuts + [len(o)]
     new_ids = []
     for s_i, (s0, e0) in enumerate(zip(bounds, bounds[1:])):
         sid = tid if s_i == 0 else next_id
         if s_i > 0: next_id += 1; new_ids.append(sid)
-        seg_is_other = int((sm[s0:e0] == 1).sum()) * 2 > (e0 - s0)
-        if seg_is_other:
-            seg_label[sid] = 'other'
-        else:
-            # team of the segment: majority of confident per-box nearest-team votes, else the v1 track label
-            F = np.array([feats[(x[0], x[1])][:3] for x in o[s0:e0]], float)
-            votes = []
-            for row in F:
-                if np.isnan(row).any(): continue
-                z = (row - mu) / sd
-                votes.append('A' if np.linalg.norm(z - A_c) < np.linalg.norm(z - B_c) else 'B')
-            c = collections.Counter(votes)
-            if not cuts or not votes or c['A'] == c['B']: seg_label[sid] = v1_team[tid]
-            else: seg_label[sid] = c.most_common(1)[0][0]
-            if len(votes) == 0: seg_label[sid] = v1_team[tid]
+        sl, _ = seg_summary_label(o[s0:e0], v1_team[tid])
+        seg_label[sid] = sl
         for x in o[s0:e0]:
             seg_of_box[(x[0], x[1])] = sid
-    splits.append(dict(track=tid, cuts_at_frames=[int(o[c][0]) for c in cuts], new_ids=new_ids))
+    splits.append(dict(track=tid, cuts_at_frames=[int(o[c][0]) for c in valid_cuts], new_ids=new_ids))
 
 teams_in = [[seg_label[seg_of_box[(n, j)]] for j in range(len(fr['tracks']))] for n, fr in enumerate(T['frames'])]
 track_label = {}
@@ -259,12 +308,18 @@ for tid in tids:
     c = collections.Counter(seg_label[seg_of_box[(x[0], x[1])]] for x in o)
     track_label[tid] = c.most_common(1)[0][0]
 el = time.perf_counter() - t0
-diag = {str(meta[k]['tid']): dict(n=meta[k]['n'], shirt=[round(float(v), 1) for v in S[k]], d_min=round(float(dmin[k]), 2),
-        far=bool(far[k]), yellow=bool(yellow[k]), gk=bool(gk[k]), v1=v1_team[meta[k]['tid']], v2=track_label[meta[k]['tid']]) for k in range(len(meta))}
+diag = {str(meta[k]['tid']): dict(n=meta[k]['n'], shirt=[round(float(v), 1) for v in S[k]],
+        lower=[round(float(v), 1) for v in L_all[k]], sat=round(float(HS[k, 1]), 1),
+        d_min=round(float(dmin[k]), 2), far=bool(far[k]), yellow=bool(yellow[k]), pink=bool(pink[k]),
+        gk=bool(gk[k]), v1=v1_team[meta[k]['tid']], v2=track_label[meta[k]['tid']]) for k in range(len(meta))}
 json.dump(dict(teams=teams_in, track_team={str(k): v for k, v in track_label.items()}, track_team_v1={str(k): v for k, v in v1_team.items()},
                other_tracks=sorted(int(meta[k]['tid']) for k in range(len(meta)) if is_other[k]), other_kind={str(k): v for k, v in other_kind.items()},
-               splits=splits, centroids_lab={team_name[c]: [round(float(v), 1) for v in cent[c]] for c in (0, 1)}, separation_std=round(sep, 3),
-               params=dict(other_d=a.other_d, yellow_db=a.yellow_db, gk_s=a.gk_s, gk_hue=[a.gk_hue_lo, a.gk_hue_hi], gk_a=a.gk_a),
+               splits=splits, centroids_lab={team_name[c]: [round(float(v), 1) for v in cent[c]] for c in (0, 1)},
+               centroids_lower_lab={team_name[c]: [round(float(v), 1) for v in cent_lo[c]] for c in (0, 1)},
+               separation_std=round(sep, 3),
+               params=dict(other_d=a.other_d, other_min_len=a.other_min_len, yellow_db=a.yellow_db, pink_da=a.pink_da,
+                           official_sat=a.official_sat, gk_s=a.gk_s, gk_hue=[a.gk_hue_lo, a.gk_hue_hi], gk_a=a.gk_a,
+                           lower_weight=a.lower_weight, team_split_run=a.team_split_run, other_split_run=a.other_split_run),
                diag=diag, runtime_s=round(el, 2)), open(a.out, 'w'))
 if a.out_tracks:
     T2 = dict(T); T2['name'] = str(T.get('name', '')) + '_v3split'

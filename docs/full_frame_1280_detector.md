@@ -106,4 +106,45 @@ Not merged.
 
 While the fine-tune increases recall (+101 matched player boxes across full clips and +21 on held-out slices), tracking consistency drops. Held-out ID swaps increase from 19 to 29, driven by track fragmentation in Clip 3, and full-clip swaps rise from 60 to 101. 
 
-The baseline detector remains the default. A possible follow-up is to apply duplicate box suppression to the fine-tuned detector before tracking and re-evaluate.
+The baseline detector remains the default. The follow-up tests of duplicate box suppression and hybrid merging are reported in the last section; none of them met the merge rule.
+
+## Zero-retraining fixes for the ID-swap spike
+
+### Method and limitation
+
+Raw per-frame detector outputs were not saved, only the tracker outputs. BoT-SORT writes Kalman-filtered box coordinates, and low-score boxes (0.10 to 0.25) appear in its output only when they were matched to an existing track. Every variant below, including the two references, was re-tracked by replaying these saved tracker boxes through the identical BoT-SORT configuration, followed by the v3 pitch mask (margin 0.6), v3 kit labels, the offline stitcher, and the standard evaluation. No detector was re-run.
+
+Because replaying smoothed tracker boxes differs slightly from feeding raw detector boxes, the replayed baseline and ff1280 references differ slightly from their published figures. All experimental variants are therefore evaluated directly against the replayed references. Published numbers from the original pipeline are included at the top of the table for context.
+
+The filters are implemented in `src/detection_filters.py` and operate on cached detection files generated via `track_players.py --dets_out`.
+
+### Evaluation results
+
+| Variant | Clip 1 full matched/swaps | Clip 2 full matched/swaps | Clip 3 full matched/swaps | Total full matched/swaps | Clip 1 held-out matched/swaps | Clip 2 held-out matched/swaps | Clip 3 held-out matched/swaps | Total held-out matched/swaps |
+|---|---|---|---|---|---|---|---|---|
+| Baseline, published | 798/15 | 807/24 | 750/21 | 2355/60 | 278/5 | 287/4 | 231/10 | 796/19 |
+| ff1280, published | 812/18 | 870/25 | 774/58 | 2456/101 | 282/2 | 295/4 | 240/23 | 817/29 |
+| Baseline, replayed | 797/16 | 804/21 | 749/16 | 2350/53 | 278/5 | 286/3 | 231/8 | 795/16 |
+| ff1280, replayed | 810/14 | 867/20 | 766/42 | 2443/76 | 282/1 | 294/3 | 239/17 | 815/21 |
+| Containment dedup 0.70 | 810/14 | 865/15 | 762/38 | 2437/67 | 282/1 | 294/2 | 237/16 | 813/19 |
+| Containment dedup 0.75 | 810/14 | 866/15 | 764/41 | 2440/70 | 282/1 | 294/2 | 239/17 | 815/20 |
+| Containment dedup 0.80 | 810/14 | 867/16 | 764/40 | 2441/70 | 282/1 | 294/2 | 239/17 | 815/20 |
+| Y-band, 2 bands (cut y2 560; far conf 0.10 NMS 0.50, near conf 0.30 NMS 0.40) | 808/16 | 865/13 | 760/41 | 2433/70 | 280/2 | 294/2 | 236/18 | 810/22 |
+| Y-band, 2 bands (cut 560; near conf 0.25 NMS 0.45) | 810/15 | 867/16 | 762/43 | 2439/74 | 282/1 | 294/2 | 238/18 | 814/21 |
+| Y-band, 3 bands (cuts 530, 660; conf 0.10/0.20/0.30, NMS 0.50/0.45/0.40) | 808/15 | 865/13 | 761/41 | 2434/69 | 280/1 | 294/2 | 237/18 | 811/21 |
+| Y-band, 3 bands mild (cuts 530, 660; conf 0.10/0.15/0.25, NMS 0.50/0.50/0.45) | 810/15 | 867/16 | 763/45 | 2440/76 | 282/1 | 294/2 | 238/18 | 814/21 |
+| Containment 0.75 + 2-band y-band (first 2-band setting) | 808/16 | 865/12 | 760/41 | 2433/69 | 280/2 | 294/2 | 236/18 | 810/22 |
+| Containment 0.75 + 3-band mild y-band | 810/15 | 866/12 | 762/41 | 2438/68 | 282/1 | 294/2 | 238/18 | 814/21 |
+| Hybrid merge (baseline primary, add ff1280 box only if IoU < 0.30 and containment < 0.75 with every baseline box) | 800/13 | 844/27 | 761/21 | 2405/61 | 280/6 | 290/6 | 236/10 | 806/22 |
+
+### Findings
+
+- Containment deduplication preserves most of the recall gain (total full matched 2,437 to 2,441 vs replayed baseline 2,350), but Clip 3 swaps remain elevated (38 to 41 full and 16 to 17 held-out, compared to 16 and 8 for the replayed baseline). The strongest setting (0.70 threshold) yields 19 held-out swaps overall versus 16 for the replayed baseline.
+- Why containment deduplication does little: the overlapping duplicate boxes produced by ff1280 are primarily side-by-side detections of similar height (median IoU 0.39, median containment 0.66) rather than smaller boxes nested inside larger ones. Pairs with containment > 0.75 appear at 0.246 per frame on Clip 3 in ff1280 versus 0.025 in baseline, whereas broader overlapping pairs appear at 0.96 per frame versus 0.08.
+- Y-band filtering reduces Clip 2 swaps (down to 12 or 13 on full), but fails to fix Clip 3 swaps (41 to 45 full), leaving held-out swaps between 21 and 22 across all variations.
+- Hybrid merging brings Clip 3 swaps back to (21 full and 10 held-out, about the replayed baseline level of 16 and 8), but it degrades Clip 2 (swaps rise from 21 to 27 full, and 3 to 6 held-out) as well as Clip 1 held-out swaps (rising from 5 to 6). Totals reach 2,405 matched / 61 swaps full and 806 / 22 held-out. In addition, it requires running both models, roughly doubling detection compute to about 91 to 99 seconds per 30-second clip per detector on CPU.
+- Standalone filter runtime overhead is negligible: under 0.2 seconds per 30-second clip.
+
+### Decision
+
+The merge rule requires that any accepted fix maintain held-out matched > 796 and full matched > 2,355 while keeping ID swaps <= 19 on held-out and <= 60 on full, with no clip losing matched boxes and no runtime overhead. None of the zero-retraining post-processing solutions satisfy this rule: the containment and y-band filters fail to suppress Clip 3 swaps sufficiently, while the hybrid merge increases swaps on Clip 1 and Clip 2 and doubles detection runtime. Consequently, the PR remains open and unmerged, and the baseline detector remains the default.

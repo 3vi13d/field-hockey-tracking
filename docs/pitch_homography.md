@@ -79,3 +79,39 @@ python src/stitch_tracks.py --inp outputs/tracks_split.json --team_json outputs/
     --out outputs/tracks_stitched_pitch.json --min_run 8 --max_gap 60 --gate_max 2.0 \
     --homography outputs/motion_clip1.npz --pitch_ref outputs/calib_clip1_H.json
 ```
+
+## One-frame anchor calibration
+
+Automatic detection of painted field lines was unreliable on faint multi-use turf, so metric pitch coordinates instead derive from one anchor frame per clip (or a reusable venue preset when the camera is fixed).
+
+The tool `src/anchor_calibration.py` provides four subcommands:
+- `click`: Opens an interactive OpenCV window on an anchor frame to label landmarks (left-click a landmark, enter pitch coordinates in the terminal, or use `--landmarks`; keys: `u` undo, `r` reset, `s` save, `q` quit).
+- `fit`: Headless tool that computes a preset from `--points "u,v,X,Y;..."` or an existing `--anchor_json`.
+- `project`: Projects stitched tracks to pitch metres using a preset and motion homographies from `src/pitch_homography.py`, adding `pitch_xy_m` to foot locations and ball detections.
+- `check`: Summarises projected coordinates, including percentiles and the percentage of points within pitch bounds plus a margin.
+
+Preset JSON files store the venue name, anchor frame, image size, pitch size, origin description, landmark points, and `H_ref` (anchor pixels to pitch metres). Camera homographies from the keyframe chain map each frame to the anchor frame, allowing a single anchor calibration to project the entire clip.
+
+```bash
+python src/anchor_calibration.py click --video data/clip1.mp4 --anchor_frame 0 --out configs/venue.json
+python src/anchor_calibration.py fit --anchor_json configs/anchor_example.json --out outputs/venue_H.json
+python src/anchor_calibration.py project --anchor_json configs/anchor_example.json --motion outputs/motion_clip1.npz --tracks outputs/tracks_stitched.json --out outputs/tracks_pitch.json
+python src/anchor_calibration.py check --tracks outputs/tracks_pitch.json --x_range=-45.7,45.7 --y_range=-19.4,35.6
+```
+
+The example preset `configs/anchor_example.json` uses Clip 1 frame 0 and assumes standard NFHS high-school American football hash spacing of 16.256 m (53 ft 4 in), 5-yard (4.572 m) intervals, X = 0 at the 50-yard line, and Y = 0 at the near hash row:
+
+| Landmark | Pixel (u, v) | Pitch (X, Y) m |
+| :--- | :--- | :--- |
+| 50-yard line x near hash | (1441.1, 857.4) | (0.0, 0.0) |
+| 30-yard line x near hash | (602.0, 722.6) | (18.288, 0.0) |
+| 40-yard line x far hash | (1732.3, 608.8) | (9.144, 16.256) |
+| 20-yard line x far hash | (592.4, 569.5) | (27.432, 16.256) |
+
+### Results and accuracy
+
+- Fit: 4 points, RMS 0.000 m (exact fit for four points, so this is not an accuracy measure).
+- Projection: Clip 1 processed 15,585 track boxes across 1,018 frames with zero non-finite values. Runtime was 69.7 to 72.8 ms per clip (about 0.07 ms per frame), adding negligible overhead.
+- Bounds check: X percentiles (p1/p50/p99) were 0.77 / 19.57 / 68.28 m (range -14.05 to 76.30 m); Y percentiles were 3.52 / 20.92 / 30.76 m (range -7.84 to 31.83 m). 94.8% of detections fall within `[-45.7, 45.7]` m in X and `[-19.4, 35.6]` m in Y with a 5 m margin (99.1% within default bounds `[0, 91.4]` by `[0, 55.0]` m).
+
+Caveat: The 4-point fit reproduces its inputs exactly, but the remaining four known yard-line and hash intersections in the frame deviate by several metres (for example, the 20-yard line x near hash projects to roughly 41.2 m instead of 27.4 m). A least-squares fit across all eight intersections yields an RMS of 2.17 m (max 2.99 m). Metric scale from these landmarks is not yet accurate enough for distance or speed calculations. Potential causes include landmark labelling errors, assumed hash spacing, or pixel picking accuracy. The PR remains open and unmerged as an experiment, and the default pipeline is unchanged.

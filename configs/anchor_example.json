@@ -1,0 +1,60 @@
+{
+ "venue": "home_ground_example",
+ "anchor_frame": 0,
+ "image_size": [
+  1920,
+  1080
+ ],
+ "pitch_size_m": [
+  91.4,
+  55
+ ],
+ "pitch_origin": "X = 0 at the 50-yard line, positive X toward the 20-yard side; Y = 0 on the near hash row, positive Y toward the far hash row",
+ "note": "Example anchor preset from Clip 1, frame 0. Pitch coordinates assume standard NFHS high-school American football hash spacing of 16.256 m (53 ft 4 in) between the near and far hash rows, 5-yard (4.572 m) yard-line spacing, and X = 0 at the 50-yard line. Landmark pixel positions were read from the frame by hand; verify them before using the preset for metric distances.",
+ "points": [
+  {
+   "name": "50-yd line x near hash",
+   "image": [
+    1441.1,
+    857.4
+   ],
+   "pitch": [
+    0,
+    0
+   ]
+  },
+  {
+   "name": "30-yd line x near hash",
+   "image": [
+    602,
+    722.6
+   ],
+   "pitch": [
+    18.288,
+    0
+   ]
+  },
+  {
+   "name": "40-yd line x far hash",
+   "image": [
+    1732.3,
+    608.8
+   ],
+   "pitch": [
+    9.144,
+    16.256
+   ]
+  },
+  {
+   "name": "20-yd line x far hash",
+   "image": [
+    592.4,
+    569.5
+   ],
+   "pitch": [
+    27.432,
+    16.256
+   ]
+  }
+ ]
+}

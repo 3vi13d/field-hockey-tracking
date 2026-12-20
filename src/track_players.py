@@ -27,7 +27,7 @@ from common import nms, remove_partial_boxes, intersection, area
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('--video', required=True)
+ap.add_argument('--video', default=None, help='input video (optional if --dets_in is provided without --save_video)')
 ap.add_argument('--model', default=None, help='player detector weights (.pt); class 0 is treated as player')
 ap.add_argument('--fallback_model', default='yolo11s.pt', help='COCO model used when --model is not given')
 ap.add_argument('--imgsz', type=int, default=1280)
@@ -38,24 +38,37 @@ ap.add_argument('--threads', type=int, default=8)
 ap.add_argument('--max_frames', type=int, default=0, help='stop after this many frames (0 = whole video)')
 ap.add_argument('--out', required=True)
 ap.add_argument('--dets_out', default=None, help='also write per-frame detections here')
+ap.add_argument('--dets_in', default=None, help='replay cached per-frame detections JSON through the tracker offline')
 ap.add_argument('--save_video', default=None, help='also write a simple track overlay video (needs ffmpeg)')
 a = ap.parse_args()
 
 torch.set_num_threads(a.threads)
-if a.model:
-    model = YOLO(a.model)
-    classes = [0]
+cached_dets = None
+if a.dets_in:
+    cached_dets = json.load(open(a.dets_in))['dets']
+    model = None
+    classes = None
 else:
-    model = YOLO(a.fallback_model)
-    classes = [k for k, v in model.names.items() if v == 'person']
+    if not a.video:
+        raise SystemExit('--video is required when --dets_in is not set')
+    if a.model:
+        model = YOLO(a.model)
+        classes = [0]
+    else:
+        model = YOLO(a.fallback_model)
+        classes = [k for k, v in model.names.items() if v == 'person']
 cfg = IterableSimpleNamespace(**YAML.load(checks.check_yaml(a.tracker)))
 tracker = BOTSORT(args=cfg)
 
-cap = cv2.VideoCapture(a.video)
-if not cap.isOpened():
-    raise SystemExit(f'cannot open video: {a.video}')
-fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)); H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+cap = None
+if a.video:
+    cap = cv2.VideoCapture(a.video)
+    if not cap.isOpened():
+        raise SystemExit(f'cannot open video: {a.video}')
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)); H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+else:
+    fps, W, H = 30.0, 1920, 1080
 
 writer = None
 if a.save_video:
@@ -67,15 +80,27 @@ if a.save_video:
 frames_out, dets_out = [], []
 i = 0
 t_det = t_trk = 0.0
+dummy_frame = np.zeros((H, W, 3), dtype=np.uint8) if cap is None else None
 while True:
-    ok, f = cap.read()
-    if not ok:
-        break
-    t0 = time.perf_counter()
-    r = model.predict(f, imgsz=a.imgsz, conf=a.conf, iou=0.5, classes=classes, device=a.device, verbose=False)[0]
-    B = [[float(v) for v in b] + [float(c)] for b, c in zip(r.boxes.xyxy.numpy(), r.boxes.conf.numpy())]
-    B = remove_partial_boxes(nms(B, 0.5))
-    t_det += time.perf_counter() - t0
+    if cached_dets is not None:
+        if i >= len(cached_dets):
+            break
+        if cap is not None:
+            ok, f = cap.read()
+            if not ok:
+                break
+        else:
+            f = dummy_frame
+        B = [b for b in cached_dets[i] if b[4] >= a.conf]
+    else:
+        ok, f = cap.read()
+        if not ok:
+            break
+        t0 = time.perf_counter()
+        r = model.predict(f, imgsz=a.imgsz, conf=a.conf, iou=0.5, classes=classes, device=a.device, verbose=False)[0]
+        B = [[float(v) for v in b] + [float(c)] for b, c in zip(r.boxes.xyxy.numpy(), r.boxes.conf.numpy())]
+        B = remove_partial_boxes(nms(B, 0.5))
+        t_det += time.perf_counter() - t0
 
     t0 = time.perf_counter()
     arr = np.array([[b[0], b[1], b[2], b[3], b[4], 0.0] for b in B], dtype=np.float32).reshape(-1, 6)
@@ -102,7 +127,8 @@ while True:
     i += 1
     if a.max_frames and i >= a.max_frames:
         break
-cap.release()
+if cap is not None:
+    cap.release()
 if writer is not None:
     writer.stdin.close(); writer.wait()
 

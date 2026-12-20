@@ -468,10 +468,20 @@ if a.interp_max_gap > 0:
             if gap <= 0 or gap > a.interp_max_gap:
                 continue
             b1, b2 = r1['bbox'], r2['bbox']
+            px1, py1 = float(cum[i1, 0]), float(cum[i1, 1])
+            px2, py2 = float(cum[i2, 0]), float(cum[i2, 1])
+            s1 = [b1[0] - px1, b1[1] - py1, b1[2] - px1, b1[3] - py1]
+            s2 = [b2[0] - px2, b2[1] - py2, b2[2] - px2, b2[3] - py2]
             c_int = round(float(min(r1['conf'], r2['conf'])), 3)
             for k in range(i1 + 1, i2):
                 t = (k - i1) / (i2 - i1)
-                bk = [round(b1[d] + t * (b2[d] - b1[d]), 1) for d in range(4)]
+                pxk, pyk = float(cum[k, 0]), float(cum[k, 1])
+                bk = [
+                    round(s1[0] + t * (s2[0] - s1[0]) + pxk, 1),
+                    round(s1[1] + t * (s2[1] - s1[1]) + pyk, 1),
+                    round(s1[2] + t * (s2[2] - s1[2]) + pxk, 1),
+                    round(s1[3] + t * (s2[3] - s1[3]) + pyk, 1),
+                ]
                 out_frames[k]['tracks'].append(dict(track_id=oid, conf=c_int, bbox=bk, team=r1['team'], interpolated=True))
                 n_interpolated += 1
 

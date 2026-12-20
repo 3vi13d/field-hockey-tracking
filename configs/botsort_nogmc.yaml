@@ -9,7 +9,7 @@ track_low_thresh: 0.1 # (float) Second-stage threshold for low-score matches; ba
 new_track_thresh: 0.25 # (float) Start a new track if no match ≥ this; higher reduces false tracks
 track_buffer: 30 # (int) Frames to keep lost tracks alive; higher handles occlusion, increases ID switches risk
 match_thresh: 0.8 # (float) Association similarity threshold (IoU/cost); tune with detector quality
-fuse_score: True # (bool) Fuse detection score with motion/IoU for matching; stabilizes weak detections
+fuse_score: False # (bool) Pure IoU first-stage matching; avoids dropping 0.25-0.45 conf detections under camera pan
 
 # BoT-SORT specifics
 gmc_method: none

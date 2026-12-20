@@ -29,6 +29,8 @@ ap.add_argument('--static_boundary_span', type=float, default=25.0,
                 help='max total centre displacement (px) for a stationary boundary object to be dropped')
 ap.add_argument('--static_boundary_min_len', type=int, default=20,
                 help='min track length for static boundary-object check (0 disables)')
+ap.add_argument('--min_track_turf', type=float, default=0.0,
+                help='drop any track whose median raw-turf box overlap is below this (0 disables)')
 ap.add_argument('--stats', default=None)
 a = ap.parse_args()
 
@@ -58,6 +60,7 @@ t0 = time.perf_counter()
 cap = cv2.VideoCapture(a.video)
 onfield = {}
 trk_turf = collections.defaultdict(list)
+box_turf = {}
 trk_pos = collections.defaultdict(list)
 i = 0
 frames = {f['win_frame']: f for f in T['frames']}
@@ -78,6 +81,7 @@ while True:
             bx = m_raw[max(0, int(round(y1))):min(H, int(round(y2))),
                        max(0, int(round(x1))):min(W, int(round(x2)))]
             trk_turf[t['track_id']].append(float(bx.mean()) if bx.size else 0.0)
+            box_turf[(i, j)] = float(bx.mean()) if bx.size else 0.0
             trk_pos[t['track_id']].append(((x1 + x2) * 0.5, (y1 + y2) * 0.5))
     i += 1
 cap.release()
@@ -97,7 +101,14 @@ if a.static_boundary_min_len > 0:
         med_tf = float(np.median(trk_turf[tid])) if trk_turf[tid] else 1.0
         if med_tf < a.static_boundary_turf and span < a.static_boundary_span:
             static_boundary_tracks.append(tid)
-off_set = set(off_tracks) | set(static_boundary_tracks)
+low_turf_tracks = []
+if a.min_track_turf > 0:
+    for tid, tfs in sorted(trk_turf.items()):
+        if tid in off_tracks or tid in static_boundary_tracks or not tfs:
+            continue
+        if float(np.median(tfs)) < a.min_track_turf:
+            low_turf_tracks.append(tid)
+off_set = set(off_tracks) | set(static_boundary_tracks) | set(low_turf_tracks)
 
 out = dict(T); out['frames'] = []
 removed_boxes = 0; total_boxes = 0; removed_on_onfield_tracks = 0
@@ -110,13 +121,16 @@ for fr in T['frames']:
             removed_boxes += 1
             if t['track_id'] not in off_set: removed_on_onfield_tracks += 1
             continue
+        if (fr['win_frame'], j) in box_turf:
+            t = dict(t, turf=box_turf[(fr['win_frame'], j)])
         keep.append(t)
     out['frames'].append(dict(fr, tracks=keep))
 json.dump(out, open(a.out, 'w'))
 st = dict(total_boxes=total_boxes, removed_boxes=removed_boxes, off_field_tracks=off_tracks,
-          static_boundary_tracks=static_boundary_tracks,
+          static_boundary_tracks=static_boundary_tracks, low_turf_tracks=low_turf_tracks,
           removed_boxes_on_onfield_tracks=removed_on_onfield_tracks, margin=a.margin, min_on=a.min_on,
           static_boundary_turf=a.static_boundary_turf, static_boundary_span=a.static_boundary_span,
+          min_track_turf=a.min_track_turf,
           runtime_s=round(time.perf_counter() - t0, 2))
 if a.stats: json.dump(st, open(a.stats, 'w'), indent=1)
 print(a.out, json.dumps(st))

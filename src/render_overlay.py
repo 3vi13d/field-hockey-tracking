@@ -2,18 +2,22 @@
 """Combined ball + player + team-colour overlay renderer.
 
 python src/render_overlay.py --video clip.mp4 --tracks tracks_stitched.json --out overlay.mp4 \
-    [--teams teams.json] [--ball ball_dets.json] [--start 0 --end -1] [--title "Clip 1"]
+    [--teams teams.json] [--ball ball_dets.json] [--homography pitch_H.npz] \
+    [--start 0 --end -1] [--title "Clip 1"]
 
 Players: boxes from the track file, coloured by team. Team labels come from --teams (the teams.json written
 by adaptive_kit_v3.py, aligned with the input tracks) or from the "team" field that stitch_tracks.py writes on
 each output box. Team A (darker kit) is drawn blue, Team B (lighter kit) white, 'umpire' amber/orange
 (UMP #<id>), 'gk' purple/magenta (GK #<id>), and legacy 'other' grey (#<id>).
 Ball: optional ball detection file {"frames": [{"frame": i, "ball": [x, y]}, ...]}; the last few detections
-are joined into a short fading trail.
+are joined into a short fading trail. When --homography is provided, past trail points are projected onto
+the turf via their frame's homography and re-projected onto the current frame so the trail stays pinned to
+the turf during camera pans and zooms.
 Output is scaled to 1280x720 H.264 via ffmpeg.
 """
 import argparse, json, subprocess, collections
 import cv2, numpy as np
+from ball_homography import load_homography
 
 TEAMCOL = {
     'A': (200, 90, 30),        # blue (BGR)
@@ -32,6 +36,41 @@ def format_badge_text(team, track_id):
     return f"#{track_id}"
 
 
+def compute_trail_segments(pts, current_frame, homography=None, max_trail_speed=85.0,
+                           max_trail_speed_yd=55.0, fps=29.97, max_frame_gap=3, frame_bounds=None):
+    """Compute drawable ball trail segments ((x1, y1), (x2, y2), age) at current_frame.
+
+    When homography is provided and valid for a trail point's frame and current_frame, each
+    past point is projected onto the pitch and back onto current_frame so the trail stays
+    pinned to the turf behind the ball under camera pan/zoom. Falls back cleanly to raw
+    screen coordinates when homography is missing or degenerate.
+    """
+    if len(pts) < 2:
+        return []
+    if homography is not None:
+        proj = homography.project_trail_points(pts, current_frame, frame_bounds=frame_bounds)
+    else:
+        proj = [(k, float(u), float(v), False) for k, u, v in pts]
+
+    segments = []
+    for (a_raw, a_p), (b_raw, b_p) in zip(zip(pts, proj), zip(pts[1:], proj[1:])):
+        df = b_raw[0] - a_raw[0]
+        if df <= 0 or df > max_frame_gap:
+            continue
+        if homography is not None and a_p[3] and b_p[3]:
+            spd_yd = homography.pitch_speed_yd_s(
+                a_raw[0], (a_raw[1], a_raw[2]), b_raw[0], (b_raw[1], b_raw[2]), fps=fps
+            )
+            if spd_yd is not None and spd_yd > max_trail_speed_yd:
+                continue
+        else:
+            if float(np.hypot(b_raw[1] - a_raw[1], b_raw[2] - a_raw[2])) / df > max_trail_speed:
+                continue
+        age = current_frame - b_raw[0]
+        segments.append(((a_p[1], a_p[2]), (b_p[1], b_p[2]), age))
+    return segments
+
+
 def badge(img, text, x, y, col):
     (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
     y0 = max(0, y - th - 6)
@@ -47,12 +86,14 @@ def main():
     ap.add_argument('--tracks', required=True)
     ap.add_argument('--teams', default=None, help='teams.json from adaptive_kit_v3.py (per-box labels aligned with --tracks)')
     ap.add_argument('--ball', default=None, help='ball detections JSON')
+    ap.add_argument('--homography', default=None, help='optional pitch_H.npz for turf-pinned ball trails')
     ap.add_argument('--out', required=True)
     ap.add_argument('--start', type=int, default=0, help='first video frame to render')
     ap.add_argument('--end', type=int, default=-1, help='last video frame to render (inclusive, -1 = end)')
     ap.add_argument('--min_conf', type=float, default=0.30)
     ap.add_argument('--title', default='Field hockey tracking')
-    ap.add_argument('--max_trail_speed', type=float, default=85.0, help='max ball speed (px/frame) to connect trail segments')
+    ap.add_argument('--max_trail_speed', type=float, default=85.0, help='max ball speed (px/frame) fallback to connect trail segments')
+    ap.add_argument('--max_trail_speed_yd', type=float, default=55.0, help='max ball speed (yd/s) when homography is provided')
     a = ap.parse_args()
 
     T = json.load(open(a.tracks))
@@ -63,6 +104,7 @@ def main():
     ball = {}
     if a.ball:
         ball = {d['frame']: d for d in json.load(open(a.ball))['frames'] if d.get('ball')}
+    homography = load_homography(a.homography) if a.homography else None
 
     cap = cv2.VideoCapture(a.video)
     if not cap.isOpened():
@@ -85,16 +127,22 @@ def main():
         if i >= a.start:
             nfr += 1
             img = f.copy()
+            h_img, w_img = img.shape[:2]
             pts = [h for h in hist if i - h[0] <= 12]
-            for a_, b_ in zip(pts, pts[1:]):
-                df = b_[0] - a_[0]
-                if df <= 0 or df > 3:
-                    continue
-                if float(np.hypot(b_[1] - a_[1], b_[2] - a_[2])) / df > a.max_trail_speed:
-                    continue
-                age = i - b_[0]; al = max(0.15, 1 - age / 13)
+            segs = compute_trail_segments(
+                pts,
+                current_frame=i,
+                homography=homography,
+                max_trail_speed=a.max_trail_speed,
+                max_trail_speed_yd=a.max_trail_speed_yd,
+                fps=fps,
+                frame_bounds=(w_img, h_img),
+            )
+            for p1, p2, age in segs:
+                al = max(0.15, 1 - age / 13)
                 col = tuple(int(c * al) for c in (0, 230, 255))
-                cv2.line(img, (int(a_[1]), int(a_[2])), (int(b_[1]), int(b_[2])), col, 2, cv2.LINE_AA)
+                cv2.line(img, (int(round(p1[0])), int(round(p1[1]))),
+                         (int(round(p2[0])), int(round(p2[1]))), col, 2, cv2.LINE_AA)
             rows = tracks.get(i, [])
             players = [(j, t) for j, t in enumerate(rows) if t.get('conf', 1) >= a.min_conf]
             npl.append(len(players))

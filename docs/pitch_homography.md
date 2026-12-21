@@ -1,117 +1,92 @@
-# Pitch homography and homography-gated stitching (experiment)
+# Pitch homography, white-line pitch calibration and off-pitch filtering
 
 ## Audience
-This document is for engineers evaluating tracking modifications, camera motion compensation, and pitch coordinate transforms.
+This document is for engineers working on tracking, camera motion compensation, pitch coordinates and pitch-coordinate statistics. It assumes familiarity with the tracking pipeline in `src/` and with planar homographies.
 
 ## Status
-PR left open and unmerged as an experiment. The default tracking and stitching pipeline is unchanged.
+Open for review, not merged. All additions are opt-in. When the new subcommands and flags are not used, the default tracking and stitching pipeline is unchanged.
 
-## Architecture
-The purpose of this experiment is to estimate camera motion as a full homography (replacing the current per-frame translation pan compensation). This allows track stitching to gate candidate links in a camera-stabilised, optionally pitch-metric coordinate system, and allows player positions to be projected into 2D pitch coordinates.
+## Pitch geometry
+The home pitch is a regulation field hockey pitch of 100 x 60 yards (91.44 x 54.864 m) laid over an NFHS American football field. Pitch coordinates are in yards:
 
-The core implementation is in `src/pitch_homography.py`:
+| Item | Value |
+| :--- | :--- |
+| Goal lines (X) | X = 0 and X = 100 yd |
+| Football sidelines (Y) | Y = 0 (near) and Y = 53.333 yd (far) |
+| NFHS hash rows (Y) | Y = 17.778 yd and Y = 35.556 yd |
+| Field hockey sidelines (Y) | Y = -3.333 yd and Y = 56.667 yd (10 ft outside each football sideline) |
+| Goal mouth | 4 yd wide, centred at Y = 26.667 yd |
+| Shooting circles | 16 yd (solid) and 21 yd (dashed) from each goal post |
 
-1. **Per-frame camera homographies:** Shi-Tomasi corners are detected on the green turf with detected player bounding boxes masked out. Points are tracked to the next frame using pyramidal Lucas-Kanade optical flow with forward-backward consistency checks, followed by a RANSAC homography fit. Computations run at half resolution and are scaled back to original image space.
-2. **Overlapping keyframe chain:** Keyframes are chosen every 15 frames. Each keyframe is registered directly to the next keyframe using the same feature matching and RANSAC routine. Keyframe-to-keyframe homographies are sequentially multiplied (never averaged) to map each keyframe back to frame 0. In-between frames are tied to their preceding keyframe via the short consecutive-frame chain. If any keyframe pair fails quality validation, the consecutive chain is used as a fallback for that segment.
-3. **Optional venue calibration:** A small JSON file defines hand-picked field-plane correspondences mapping image coordinates `(u, v)` on the reference frame to metric coordinates `(X_m, Y_m)` (for example, intersections of yard lines and hash marks). The resulting transform `H_ref` maps the reference frame to pitch metres and propagates across all frames via the camera motion chain.
+The field hockey sidelines run just inside the row of sideline cones, not through them. The off-pitch filter adds a margin (default 1.5 yd) so players taking sideline hit-ins or corner hits are kept.
 
-The CLI tool in `src/pitch_homography.py` provides four subcommands: `motion`, `calibrate`, `project`, and `drift`.
+The camera is not in a fixed position from game to game. Only the ground geometry above is shared between clips; every clip fits its own homography to its own painted white lines, so small differences in tripod position, tilt or zoom are absorbed per clip.
 
-`src/stitch_tracks.py` introduces two optional flags:
-* `--homography <motion.npz>`: Maps track positions to the reference frame using per-frame homographies before gating links.
-* `--pitch_ref <npy or JSON>`: Further maps reference coordinates into pitch metres (requires `--homography`).
+## White-line pitch homography
+`src/pitch_homography.py white_lines` computes an image-to-pitch homography for every frame of a clip:
 
-When these flags are omitted, default stitcher behaviour is strictly preserved.
+1. **White-line response.** A top-hat filter plus saturation and brightness thresholds finds painted white pixels on the turf. Sub-pixel line centres are found by searching perpendicular to each projected model line and fitting a parabola to the ridge.
+2. **Independent keyframe initialisation.** On the first frame, the far football sideline and the 5-yard lines are detected, one yard line is identified from a single rough hint (`--anchor_yard` and a pixel `--anchor_uv` on or near that line), and a coarse search places the near hash row. No camera pose is shared between clips.
+3. **Exact-pixel refinement.** The homography is refined directly against all visible white lines (5-yard lines, both football sidelines and both hash rows) with `scipy.optimize.least_squares` and a soft-L1 loss. Residuals are exact perpendicular distances in image pixels between detected line centres and the projected model lines.
+4. **Per-frame tracking.** Between keyframes, the homography is propagated with turf-masked sparse Lucas-Kanade flow and RANSAC. Every 15 frames (or sooner if a flow step is poor) the frame is re-anchored to its own white lines, and the correction is blended back across the interval so there are no jumps.
 
-## Camera-motion accuracy
-Accuracy was measured across sliding windows by computing the pixel error between the chained homography and a direct image registration over the same window. The table below lists median errors in pixels:
+Output `.npz`: `H_img_to_pitch_yd` and `H_img_to_pitch_m`, each (N, 3, 3), plus `fps`.
 
-| Clip | 1 s window (30 frames) | 2 s window (60 frames) |
-| :--- | :--- | :--- |
-| Clip 1 | 0.61 px | 0.96 px |
-| Clip 2 | 0.51 px | 0.60 px |
-| Clip 3 | 0.58 px | 0.81 px |
+### Accuracy and runtime (CPU)
+Median perpendicular pixel error against the painted white lines, measured at keyframes:
 
-By comparison, chaining consecutive per-frame transforms without keyframes accumulated much larger drift:
-* Clip 1: 2.01 px (1 s) / 2.98 px (2 s)
-* Clip 2: 3.66 px (1 s) / 7.21 px (2 s)
-* Clip 3: 2.26 px (1 s) / 4.45 px (2 s)
-
-Runtime for the keyframe approach is approximately 21 to 23 s per clip (roughly 1000 frames) on CPU.
-
-Note on outliers: On Clip 1, several early windows encounter large registration errors (reaching up to approximately 280 px), which pulls the 90th percentile (p90) error at 2 s to 102.66 px, even though median values across the clip remain sub-pixel.
-
-## Stitcher results
-Evaluation on full clips across all labelled frames comparing the baseline stitcher against homography-gated stitching:
-
-| Clip | Baseline matched | Baseline switches | `--homography` matched | `--homography` switches |
+| Clip | Median error | Range across clip | Total time | Per frame p50 / p95 |
 | :--- | :--- | :--- | :--- | :--- |
-| Clip 1 | 798/821 | 15 | 798/821 | 16 |
-| Clip 2 | 807/900 | 24 | 807/900 | 23 |
-| Clip 3 | 750/802 | 21 | 750/802 | 22 |
-| **Total** | **2355** | **60** | **2355** | **61** |
+| Clip 1 | 0.94 px | 0.87 to 1.02 px | 12.1 s | 8.1 / 42.8 ms |
+| Clip 2 | 1.16 px | 1.02 to 1.44 px | 12.7 s | 8.3 / 46.1 ms |
+| Clip 3 | 1.04 px | 0.93 to 1.76 px | 13.0 s | 8.3 / 45.4 ms |
 
-Gating track links using the estimated homography leaves total matched ground-truth boxes unchanged (2355) and ID switches virtually unchanged (60 baseline vs 61 with homography). It provides no measurable improvement to tracking continuity.
+Each clip has about 1,020 frames. This solver replaces the earlier one-frame 4-point anchor on this branch, which was not accurate enough for metric distances.
 
-## Metric pitch calibration
-Fully automatic detection of painted field lines (yard lines and sidelines) was tested using top-hat morphological filtering, Hough transforms, LSD line segment detection, and clustering. This automatic detection proved unreliable: turf lines are faint in two of the test clips and are easily degraded by compression artefacts, field texture variations, and player shadows.
+## Off-pitch filtering and pitch coordinates
+`src/pitch_homography.py filter_off_pitch` projects the foot point (middle of the bottom edge) of every track box to pitch yards, adds `pitch_yd` and `pitch_xy_m` to each box, and drops boxes whose foot point is outside the 100 x 60 yd pitch polygon plus `--margin_yd` (default 1.5).
 
-Because automatic detection failed, manual multi-point field calibration was implemented via `--pitch_ref`. However, a top-down minimap inspection on Clip 1 showed that the manual 4-point correspondences still need adjustments before they align cleanly. Metric pitch coordinates are therefore not yet verified.
+Results on the stitched tracks with a 1.5 yd margin:
 
-## Decision
-Keep this PR open and unmerged as a reference experiment. 
+| Clip | Boxes removed | Labelled true positives lost | Precision before / after | Recall |
+| :--- | :--- | :--- | :--- | :--- |
+| Clip 1 | 1,415 | 0 | 0.310 / 0.336 | 0.989, unchanged |
+| Clip 2 | 271 | 0 | 0.383 / 0.389 | 0.967, unchanged |
+| Clip 3 | 511 | 0 | 0.296 / 0.305 | 0.965, unchanged |
+| Total | 2,197 | 0 | | |
 
-While the camera homography chain achieves sub-pixel median accuracy over 1 to 2 second windows, using it as a spatial gate in the stitcher did not improve tracking metrics, and fully automatic pitch calibration remains unsolved. The default pipeline stays on translation-based pan compensation.
+No labelled true positive was lost at any margin from 0.0 to 2.0 yd. Projection plus filtering takes 0.04 to 0.09 ms per frame.
+
+`in_shooting_circle` tests whether a pitch point is inside the 16 yd shooting circle at either end, and `pitch_polygon_yd` returns the pitch corners for drawing or other checks.
+
+## Camera-motion chain (existing)
+The `motion`, `calibrate`, `project` and `drift` subcommands are unchanged. Shi-Tomasi corners on the turf are tracked with pyramidal Lucas-Kanade flow, keyframes every 15 frames are registered directly to limit drift, and `G[t]` maps frame t to frame 0. Median camera-motion error over 1 s / 2 s windows: Clip 1 0.61 / 0.96 px, Clip 2 0.51 / 0.60 px, Clip 3 0.58 / 0.81 px, at about 21 to 23 s per clip on CPU.
+
+`src/stitch_tracks.py` keeps two optional flags:
+* `--homography <motion.npz>`: maps track positions to the reference frame using per-frame homographies before gating links.
+* `--pitch_ref <npy or JSON>`: further maps reference coordinates into pitch metres (requires `--homography`).
+
+With these flags omitted, the stitcher behaves exactly as on `main`. Homography gating left matched ground-truth boxes unchanged (2,355) and ID switches nearly unchanged (60 baseline vs 61).
+
+`src/anchor_calibration.py` is kept as an optional manual tool for clicking landmarks on one frame. Its 4-point example preset was removed because it was not accurate enough for metric distances; use `white_lines` for pitch coordinates.
 
 ## Usage
 
 ```bash
+# per-frame image-to-pitch homography from the painted white lines
+python src/pitch_homography.py white_lines --video data/clip1.mp4 --anchor_yard 25 --anchor_uv 993,787 \
+    --out outputs/pitch_H_clip1.npz
+
+# pitch coordinates and off-pitch filtering
+python src/pitch_homography.py filter_off_pitch --tracks outputs/tracks_stitched.json \
+    --homography outputs/pitch_H_clip1.npz --margin_yd 1.5 --out outputs/tracks_pitch.json
+
+# camera-motion chain (unchanged)
 python src/pitch_homography.py motion --video data/clip1.mp4 --tracks outputs/tracks.json --out outputs/motion_clip1.npz
 python src/pitch_homography.py drift --video data/clip1.mp4 --motion outputs/motion_clip1.npz --tracks outputs/tracks.json --lags 30,60
-python src/pitch_homography.py calibrate --points data/calib_clip1.json --out outputs/calib_clip1_H.json
-python src/pitch_homography.py project --motion outputs/motion_clip1.npz --calib outputs/calib_clip1_H.json \
-    --tracks outputs/tracks_stitched.json --out outputs/tracks_pitch.json
-
-# stitcher with homography gating (optional), and with metric pitch gating (optional)
-python src/stitch_tracks.py --inp outputs/tracks_split.json --team_json outputs/teams_split.json \
-    --out outputs/tracks_stitched.json --min_run 8 --max_gap 60 --gate_max 2.0 --homography outputs/motion_clip1.npz
-python src/stitch_tracks.py --inp outputs/tracks_split.json --team_json outputs/teams_split.json \
-    --out outputs/tracks_stitched_pitch.json --min_run 8 --max_gap 60 --gate_max 2.0 \
-    --homography outputs/motion_clip1.npz --pitch_ref outputs/calib_clip1_H.json
 ```
 
-## One-frame anchor calibration
-
-Automatic detection of painted field lines was unreliable on faint multi-use turf, so metric pitch coordinates instead derive from one anchor frame per clip (or a reusable venue preset when the camera is fixed).
-
-The tool `src/anchor_calibration.py` provides four subcommands:
-- `click`: Opens an interactive OpenCV window on an anchor frame to label landmarks (left-click a landmark, enter pitch coordinates in the terminal, or use `--landmarks`; keys: `u` undo, `r` reset, `s` save, `q` quit).
-- `fit`: Headless tool that computes a preset from `--points "u,v,X,Y;..."` or an existing `--anchor_json`.
-- `project`: Projects stitched tracks to pitch metres using a preset and motion homographies from `src/pitch_homography.py`, adding `pitch_xy_m` to foot locations and ball detections.
-- `check`: Summarises projected coordinates, including percentiles and the percentage of points within pitch bounds plus a margin.
-
-Preset JSON files store the venue name, anchor frame, image size, pitch size, origin description, landmark points, and `H_ref` (anchor pixels to pitch metres). Camera homographies from the keyframe chain map each frame to the anchor frame, allowing a single anchor calibration to project the entire clip.
-
-```bash
-python src/anchor_calibration.py click --video data/clip1.mp4 --anchor_frame 0 --out configs/venue.json
-python src/anchor_calibration.py fit --anchor_json configs/anchor_example.json --out outputs/venue_H.json
-python src/anchor_calibration.py project --anchor_json configs/anchor_example.json --motion outputs/motion_clip1.npz --tracks outputs/tracks_stitched.json --out outputs/tracks_pitch.json
-python src/anchor_calibration.py check --tracks outputs/tracks_pitch.json --x_range=-45.7,45.7 --y_range=-19.4,35.6
-```
-
-The example preset `configs/anchor_example.json` uses Clip 1 frame 0 and assumes standard NFHS high-school American football hash spacing of 16.256 m (53 ft 4 in), 5-yard (4.572 m) intervals, X = 0 at the 50-yard line, and Y = 0 at the near hash row:
-
-| Landmark | Pixel (u, v) | Pitch (X, Y) m |
-| :--- | :--- | :--- |
-| 50-yard line x near hash | (1441.1, 857.4) | (0.0, 0.0) |
-| 30-yard line x near hash | (602.0, 722.6) | (18.288, 0.0) |
-| 40-yard line x far hash | (1732.3, 608.8) | (9.144, 16.256) |
-| 20-yard line x far hash | (592.4, 569.5) | (27.432, 16.256) |
-
-### Results and accuracy
-
-- Fit: 4 points, RMS 0.000 m (exact fit for four points, so this is not an accuracy measure).
-- Projection: Clip 1 processed 15,585 track boxes across 1,018 frames with zero non-finite values. Runtime was 69.7 to 72.8 ms per clip (about 0.07 ms per frame), adding negligible overhead.
-- Bounds check: X percentiles (p1/p50/p99) were 0.77 / 19.57 / 68.28 m (range -14.05 to 76.30 m); Y percentiles were 3.52 / 20.92 / 30.76 m (range -7.84 to 31.83 m). 94.8% of detections fall within `[-45.7, 45.7]` m in X and `[-19.4, 35.6]` m in Y with a 5 m margin (99.1% within default bounds `[0, 91.4]` by `[0, 55.0]` m).
-
-Caveat: The 4-point fit reproduces its inputs exactly, but the remaining four known yard-line and hash intersections in the frame deviate by several metres (for example, the 20-yard line x near hash projects to roughly 41.2 m instead of 27.4 m). A least-squares fit across all eight intersections yields an RMS of 2.17 m (max 2.99 m). Metric scale from these landmarks is not yet accurate enough for distance or speed calculations. Potential causes include landmark labelling errors, assumed hash spacing, or pixel picking accuracy. The PR remains open and unmerged as an experiment, and the default pipeline is unchanged.
+## Limitations
+- The white-line solver assumes a multi-use field with visible painted 5-yard lines and hash rows, and needs one rough hint for the yard number of one visible yard line.
+- Painted red arcs on some multi-use fields belong to other sports (for example lacrosse) and are not the field hockey shooting circles; the overlay draws the regulation 16 yd and 21 yd circles from the goal line.
+- Distances and speeds from pitch coordinates are a first pass and have not been checked against an independent measurement.

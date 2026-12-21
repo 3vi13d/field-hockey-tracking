@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""One-frame, 4-point pitch anchor calibration and projection to pitch metres.
+"""Optional manual one-frame landmark calibration and projection to pitch metres.
+
+For automatic per-frame pitch coordinates from the painted white lines, use
+`python src/pitch_homography.py white_lines` instead.
 
 Automatic detection of painted field lines is unreliable on faint multi-use turf, so metric
 coordinates come from a single anchor frame instead: pick 4 or more known pitch landmarks on one
@@ -20,7 +23,7 @@ Modes
 
 Examples
   python src/anchor_calibration.py click --video clip.mp4 --anchor_frame 0 --out configs/venue.json
-  python src/anchor_calibration.py fit --anchor_json configs/anchor_example.json --out outputs/venue_H.json
+  python src/anchor_calibration.py fit --anchor_json configs/venue.json --out outputs/venue_H.json
   python src/anchor_calibration.py fit --points "1428.1,861.1,0,0; 651.3,583.3,18.288,16.256; ..." --out venue.json
   python src/anchor_calibration.py project --anchor_json configs/venue.json --motion motion.npz \
       --tracks tracks_stitched.json --out tracks_pitch.json

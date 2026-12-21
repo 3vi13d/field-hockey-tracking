@@ -9,8 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from adaptive_kit_v3 import (
     extract_box_3band_features,
+    extract_box_unmasked_upper_lab,
     fit_3band_kit_model,
     has_crossing_or_jump,
+    is_olive_gk_color,
+    near_goal_status,
     score_3band_team,
 )
 
@@ -126,6 +129,47 @@ class TestAdaptive3BandKit(unittest.TestCase):
         obs_gap = [(fi if fi < 30 else fi + 5, 0, 0.9, 100.0) for fi in range(60)]
         by_gap = {o[0]: [{"track_id": 1, "bbox": [100.0 + k * 2.0, 100.0, 140.0 + k * 2.0, 200.0]}] for k, o in enumerate(obs_gap)}
         self.assertTrue(has_crossing_or_jump(obs_gap, 30, by_gap, tid=1))
+
+
+class TestOliveGoalkeeperDetection(unittest.TestCase):
+    # Dark outfield team centroid (blue home kit) and light team centroid (white away kit)
+    CENT_DARK = np.array([132.7, 11.0, -8.1])
+
+    def test_dark_olive_near_goal_keeper_is_detected(self):
+        # Dark olive / forest-green smock: unmasked upper torso on the green side of a*, b* near neutral
+        olive = [79.0, -3.0, -1.0]
+        self.assertTrue(is_olive_gk_color(olive, self.CENT_DARK))
+        # Same keeper standing in front of the goal mouth (x ~ 99 yd) -> confirmed near goal
+        near = [(99.0, 15.0), (98.6, 15.4), (99.2, 14.9), (97.8, 16.0)]
+        self.assertIs(near_goal_status(near), True)
+        # Left goal mouth is also near a goal
+        self.assertIs(near_goal_status([(2.0, 28.0), (1.5, 29.0), (2.4, 28.5)]), True)
+
+        # The turf mask removes olive pixels, so the unmasked median must keep the smock colour
+        frame = np.full((240, 160, 3), (45, 130, 55), dtype=np.uint8)
+        olive_bgr = cv2.cvtColor(np.uint8([[[79, 125, 127]]]), cv2.COLOR_Lab2BGR)[0, 0].tolist()
+        frame[50:110, 60:100] = olive_bgr
+        fv, unmasked = extract_box_3band_features(frame, [40, 20, 120, 220], return_unmasked=True)
+        self.assertEqual(len(fv), 12)
+        standalone = extract_box_unmasked_upper_lab(frame, [40, 20, 120, 220])
+        np.testing.assert_allclose(unmasked, standalone)
+        self.assertLess(unmasked[1], 1.5)
+
+    def test_dark_blue_outfielder_is_not_olive_keeper(self):
+        # Midfield dark-blue outfielder: positive a* (red side) -> not an olive keeper
+        self.assertFalse(is_olive_gk_color([125.0, 10.0, -15.0], self.CENT_DARK))
+        # Shadowed dark-blue outfielder near a goal keeps a yellow-leaning b* -> not an olive keeper
+        self.assertFalse(is_olive_gk_color([86.0, -1.0, 3.0], self.CENT_DARK))
+        # Strongly blue torso (very negative b*) -> not an olive keeper
+        self.assertFalse(is_olive_gk_color([125.0, 1.0, -18.0], self.CENT_DARK))
+        # Light kit -> not a dark keeper smock
+        self.assertFalse(is_olive_gk_color([206.0, -1.0, 0.0], self.CENT_DARK))
+        # Olive colour at midfield is never a goalkeeper
+        midfield = [(50.0, 30.0), (48.0, 31.0), (52.0, 29.0), (49.5, 30.5)]
+        self.assertIs(near_goal_status(midfield), False)
+        # No usable homography -> unconfirmed (None), so the olive rule must not fire
+        self.assertIsNone(near_goal_status(None))
+        self.assertIsNone(near_goal_status([(240.0, 826.0), (250.0, 800.0), (230.0, 810.0)]))
 
 
 if __name__ == "__main__":

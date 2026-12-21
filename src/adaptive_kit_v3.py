@@ -37,6 +37,88 @@ def is_dark_gk_color(up3, sat, cent_dark, cent_light, is_far,
     return bool(sat_ok or very_dark)
 
 
+def unmasked_upper_lab_median(lab_crop):
+    """Median Lab (L, a*, b*) of the upper-torso band of a Lab crop, WITHOUT the turf mask.
+
+    The turf mask removes olive/forest-green pixels (hue 30..95), so a dark olive goalkeeper smock
+    loses much of its own colour in the masked features. The unmasked median keeps it.
+    """
+    if lab_crop is None or lab_crop.size == 0:
+        return [np.nan] * 3
+    h, w = lab_crop.shape[:2]
+    y0, y1 = int(0.15 * h), max(int(0.15 * h) + 1, int(0.45 * h))
+    x0, x1 = int(0.25 * w), max(int(0.25 * w) + 1, int(0.75 * w))
+    px = lab_crop[y0:y1, x0:x1].reshape(-1, 3).astype(float)
+    if len(px) == 0:
+        return [np.nan] * 3
+    return [float(np.median(px[:, 0])), float(np.median(px[:, 1])) - 128.0, float(np.median(px[:, 2])) - 128.0]
+
+
+def extract_box_unmasked_upper_lab(frame, bbox):
+    """Standalone unmasked upper-torso Lab median for one box (converts the crop to Lab itself)."""
+    x1, y1, x2, y2 = [int(round(z)) for z in bbox]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
+    c = frame[y1:y2, x1:x2]
+    if c.size == 0 or c.shape[0] < 6 or c.shape[1] < 4:
+        return [np.nan] * 3
+    return unmasked_upper_lab_median(cv2.cvtColor(c, cv2.COLOR_BGR2Lab))
+
+def is_olive_gk_color(up_unmasked, cent_dark,
+                      olive_max_l=125.0, olive_max_a=1.5, olive_min_b=-12.0, olive_max_b=1.5,
+                      olive_dark_team_a_gap=4.0, dark_team_min_chroma=10.0):
+    """Detect dark olive / forest-green / teal-grey goalkeeper smocks from the unmasked upper torso.
+
+    Goalkeepers cannot wear either outfield colour. When the dark outfield team wears blue, its torso
+    sits on the red side of the a* axis (positive a*). An olive/green smock sits on the green side
+    (a* <= 0) with b* near neutral, so it is separated by a* <= olive_max_a and
+    olive_min_b <= b* <= olive_max_b, and it must be darker than a light kit.
+    Shadowed blue outfielders keep a yellow-leaning b* (> olive_max_b) or a positive a*.
+    Callers must also confirm the track is near a goal (goalkeepers never play midfield).
+    """
+    if up_unmasked is None:
+        return False
+    u = np.asarray(up_unmasked, float)
+    if u.shape[0] < 3 or np.isnan(u[:3]).any():
+        return False
+    if float(np.hypot(cent_dark[1], cent_dark[2])) < dark_team_min_chroma:
+        return False
+    L, a_val, b_val = float(u[0]), float(u[1]), float(u[2])
+    if L > olive_max_l:
+        return False
+    if a_val > olive_max_a or a_val > float(cent_dark[1]) - olive_dark_team_a_gap:
+        return False
+    if b_val < olive_min_b or b_val > olive_max_b:
+        return False
+    return True
+
+
+def near_goal_status(pitch_xy, goal_margin_yd=18.0, pitch_len_yd=100.0, pitch_wid_yd=60.0,
+                     min_valid_pts=3, min_near_share=0.5):
+    """Return True/False if homography positions confirm near a goal / not near a goal, or None if unconfirmed.
+
+    Near a goal means median x within goal_margin_yd of either goal line and at least min_near_share of
+    valid positions inside that zone. None means no usable homography positions.
+    """
+    if not pitch_xy:
+        return None
+    valid = []
+    for pt in pitch_xy:
+        if pt is None or len(pt) < 2:
+            continue
+        x, y = float(pt[0]), float(pt[1])
+        if np.isfinite(x) and np.isfinite(y) and -5.0 <= x <= pitch_len_yd + 5.0 and -5.0 <= y <= pitch_wid_yd + 5.0:
+            valid.append(x)
+    req = min(min_valid_pts, len(pitch_xy))
+    if len(valid) < req or len(valid) < 0.25 * len(pitch_xy):
+        return None
+    xs = np.array(valid)
+    near = (xs <= goal_margin_yd) | (xs >= pitch_len_yd - goal_margin_yd)
+    x_med = float(np.median(xs))
+    med_near = (x_med <= goal_margin_yd or x_med >= pitch_len_yd - goal_margin_yd)
+    return bool(med_near and float(np.mean(near)) >= min_near_share)
+
+
 def is_white_jersey_with_dark_overlay(white_frac, sat, cent_dark, cent_light,
                                       min_white_frac=0.15, max_sat=45.0,
                                       light_team_min_l=180.0, light_team_max_chroma=12.0,
@@ -73,7 +155,7 @@ def _region_lab_median(lab_img, mask_ok, y0, y1, x0, x1, min_frac=0.15, min_px=5
     ], px
 
 
-def extract_box_3band_features(frame, bbox):
+def extract_box_3band_features(frame, bbox, return_unmasked=False):
     """Extract grass-masked 3-band Lab medians (upper jersey, mid shorts/skirt, lower socks/shins)
     plus upper-torso HSV hue, saturation, and neutral-white pixel share.
 
@@ -84,7 +166,7 @@ def extract_box_3band_features(frame, bbox):
     x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
     c = frame[y1:y2, x1:x2]
     if c.size == 0 or c.shape[0] < 6 or c.shape[1] < 4:
-        return [np.nan] * 12
+        return ([np.nan] * 12, [np.nan] * 3) if return_unmasked else [np.nan] * 12
     hsv = cv2.cvtColor(c, cv2.COLOR_BGR2HSV)
     green = cv2.inRange(hsv, (30, 40, 30), (95, 255, 255))
     green = cv2.dilate(green, np.ones((3, 3), np.uint8))
@@ -117,7 +199,11 @@ def extract_box_3band_features(frame, bbox):
         chrom = px[px[:, 1] > 40]
         hue_sat = [float(np.median(chrom[:, 0])) if len(chrom) > 5 else np.nan, float(np.median(px[:, 1]))]
 
-    return up + mid + sock + hue_sat + [white_frac]
+    out = up + mid + sock + hue_sat + [white_frac]
+    if return_unmasked:
+        # Reuse the Lab crop already computed above (no second BGR->Lab conversion).
+        return out, unmasked_upper_lab_median(lab)
+    return out
 
 
 def fit_3band_kit_model(band_feats, cluster_labels, inlier_masks, track_weights, dark_cluster,
@@ -423,6 +509,11 @@ def main():
     ap.add_argument('--lower_weight', type=float, default=1.0, help='multiplier on adaptive mid-band (shorts/skirt) weight')
     ap.add_argument('--sock_weight', type=float, default=1.0, help='multiplier on adaptive sock-band weight')
     ap.add_argument('--white_jersey_min_frac', type=float, default=0.15, help='min bright neutral-white pixel share in upper torso to rescue white jerseys with dark numbers/shadows')
+    ap.add_argument('--olive_gk_max_l', type=float, default=125.0, help='max unmasked upper-torso Lab L for an olive/green goalkeeper smock')
+    ap.add_argument('--olive_gk_max_a', type=float, default=1.5, help='max unmasked upper-torso Lab a* for an olive/green goalkeeper smock')
+    ap.add_argument('--olive_gk_min_b', type=float, default=-12.0, help='min unmasked upper-torso Lab b* for an olive/green goalkeeper smock')
+    ap.add_argument('--olive_gk_max_b', type=float, default=1.5, help='max unmasked upper-torso Lab b* for an olive/green goalkeeper smock')
+    ap.add_argument('--olive_gk_min_len', type=int, default=6, help='minimum observations for an olive/green near-goal goalkeeper track or segment')
     ap.add_argument('--other_split_run', type=int, default=20, help='min smoothed run length to split REF/GK <-> team')
     ap.add_argument('--other_sandwich_min_run', type=int, default=50, help='min run length to keep an A->other->A or other->A->other sandwich')
     ap.add_argument('--team_split_run', type=int, default=25, help='min smoothed run length to split Team A <-> Team B')
@@ -438,7 +529,7 @@ def main():
             H_yd = npz['H_img_to_pitch_yd']
 
     t0 = time.perf_counter()
-    cap = cv2.VideoCapture(a.video); feats = {}; i = 0
+    cap = cv2.VideoCapture(a.video); feats = {}; ufeats = {}; i = 0
     frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 0
     obs = collections.defaultdict(list)  # tid -> list of (frame, j, conf, height)
     heights = []
@@ -447,7 +538,7 @@ def main():
         if not ok_r: break
         if i in by:
             for j, tr in enumerate(by[i]):
-                feats[(i, j)] = extract_box_3band_features(fr, tr['bbox'])
+                feats[(i, j)], ufeats[(i, j)] = extract_box_3band_features(fr, tr['bbox'], return_unmasked=True)
                 h = tr['bbox'][3] - tr['bbox'][1]
                 obs[tr['track_id']].append((i, j, tr.get('conf', 1.0), h))
                 heights.append(h)
@@ -528,12 +619,37 @@ def main():
         ) for k in range(len(meta))
     ], bool)
 
+    # Unmasked upper-torso medians (olive/green smocks are partly removed by the turf mask)
+    U = []
+    for tid in tids:
+        o = obs[tid]
+        sel = [x for x in o if x[2] >= 0.30] or o
+        FU = np.array([ufeats[(x[0], x[1])] for x in sel], float)
+        with np.errstate(all='ignore'):
+            U.append(np.nanmedian(FU, axis=0))
+    U = np.array(U, float)
+    olive_color = np.array([
+        (meta_n[k] >= a.olive_gk_min_len) and is_olive_gk_color(
+            U[k], cent_dark, olive_max_l=a.olive_gk_max_l, olive_max_a=a.olive_gk_max_a,
+            olive_min_b=a.olive_gk_min_b, olive_max_b=a.olive_gk_max_b,
+            dark_team_min_chroma=a.dark_team_min_chroma,
+        ) for k in range(len(meta))
+    ], bool)
+    # Olive smocks are only goalkeepers when homography confirms the track stays near a goal.
+    olive_gk = np.zeros(len(meta), bool)
+    if H_yd is not None:
+        for k in np.where(olive_color)[0]:
+            pxy = project_footpoints(sorted(obs[meta[k]['tid']], key=lambda x: x[0]), T['frames'], H_yd)
+            olive_gk[k] = near_goal_status(pxy, goal_margin_yd=a.goal_margin_yd) is True
+
+    # Keep the 3-band team model fitted on the same inliers as before; olive keepers only change role labels.
     is_other = (far & (yellow | pink)) | (far & gk) | dark_gk
+    is_other_role = is_other | olive_gk
     other_kind = {}
     for k in range(len(meta)):
-        if not is_other[k]: continue
+        if not is_other_role[k]: continue
         tid = meta[k]['tid']
-        if gk[k] or dark_gk[k]: other_kind[tid] = 'goalkeeper'
+        if gk[k] or dark_gk[k] or olive_gk[k]: other_kind[tid] = 'goalkeeper'
         elif pink[k]: other_kind[tid] = 'pink'
         else: other_kind[tid] = 'yellow'
 
@@ -638,8 +754,16 @@ def main():
                 dark_gk_max_chroma=a.dark_gk_max_chroma, dark_gk_max_sat=a.dark_gk_max_sat,
                 dark_gk_dark_l=a.dark_gk_dark_l,
             )
-            if yel or pnk or gkk or dgk:
-                if gkk or dgk:
+            ogk = False
+            if not (yel or pnk or gkk or dgk) and H_yd is not None and len(o_seg) >= a.olive_gk_min_len:
+                with np.errstate(all='ignore'):
+                    umed = np.nanmedian(np.array([ufeats[(x[0], x[1])] for x in o_seg], float), axis=0)
+                if is_olive_gk_color(umed, cent_dark, olive_max_l=a.olive_gk_max_l, olive_max_a=a.olive_gk_max_a,
+                                     olive_min_b=a.olive_gk_min_b, olive_max_b=a.olive_gk_max_b,
+                                     dark_team_min_chroma=a.dark_team_min_chroma):
+                    ogk = near_goal_status(project_footpoints(o_seg, T['frames'], H_yd), goal_margin_yd=a.goal_margin_yd) is True
+            if yel or pnk or gkk or dgk or ogk:
+                if gkk or dgk or ogk:
                     kind = 'goalkeeper'
                 elif pnk:
                     kind = 'pink'
@@ -728,7 +852,7 @@ def main():
 
         if not valid_cuts:
             sid = tid
-            if is_other[k0]:
+            if is_other_role[k0]:
                 pxy = project_footpoints(o, T['frames'], H_yd)
                 role = classify_non_team_role(other_kind.get(tid), pitch_xy=pxy, goal_margin_yd=a.goal_margin_yd)
                 seg_label[sid] = guard_edge_sliver(role, o, v1_team[tid])
@@ -764,10 +888,11 @@ def main():
             socks=[round(float(v), 1) if np.isfinite(v) else None for v in K_raw[k]],
             sat=round(float(HS[k, 1]), 1),
             d_min=round(float(dmin[k]), 2), far=bool(far[k]), yellow=bool(yellow[k]), pink=bool(pink[k]),
-            gk=bool(gk[k] or dark_gk[k]), dark_gk=bool(dark_gk[k]), v1=v1_team[meta[k]['tid']], v2=track_label[meta[k]['tid']])
+            gk=bool(gk[k] or dark_gk[k] or olive_gk[k]), dark_gk=bool(dark_gk[k]), olive_gk=bool(olive_gk[k]),
+            unmasked_upper=[round(float(v), 1) if np.isfinite(v) else None for v in U[k]], v1=v1_team[meta[k]['tid']], v2=track_label[meta[k]['tid']])
             for k in range(len(meta))}
     json.dump(dict(teams=teams_in, track_team={str(k): v for k, v in track_label.items()}, track_team_v1={str(k): v for k, v in v1_team.items()},
-                   other_tracks=sorted(int(meta[k]['tid']) for k in range(len(meta)) if is_other[k]), other_kind={str(k): v for k, v in other_kind.items()},
+                   other_tracks=sorted(int(meta[k]['tid']) for k in range(len(meta)) if is_other_role[k]), other_kind={str(k): v for k, v in other_kind.items()},
                    splits=splits,
                    centroids_lab={t: [round(float(v), 1) for v in kit_model['cent']['up'][t]] for t in ('A', 'B')},
                    centroids_lower_lab={t: [round(float(v), 1) for v in kit_model['cent']['mid'][t]] for t in ('A', 'B')},

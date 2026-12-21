@@ -80,6 +80,15 @@ def suppress_duplicate_boxes(frame_tracks, track_lengths=None, iou_thresh=0.90):
     return kept, len(frame_tracks) - len(kept)
 
 
+def extract_crop(frame, bbox):
+    """Return an owned crop copy so callers do not retain full decoded frames."""
+    H, W = frame.shape[:2]
+    x1, y1, x2, y2 = [int(round(v)) for v in bbox]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(W, max(x1 + 2, x2)), min(H, max(y1 + 2, y2))
+    return frame[y1:y2, x1:x2].copy()
+
+
 def main():
 
     ap = argparse.ArgumentParser()
@@ -375,12 +384,8 @@ def main():
             if not ok:
                 break
             if i in need:
-                H, W = frame.shape[:2]
                 for tid_, side, b in need[i]:
-                    x1, y1, x2, y2 = [int(round(v)) for v in b]
-                    x1, y1 = max(0, x1), max(0, y1)
-                    x2, y2 = min(W, max(x1 + 2, x2)), min(H, max(y1 + 2, y2))
-                    crops_list.append(frame[y1:y2, x1:x2])
+                    crops_list.append(extract_crop(frame, b))
                     crop_meta.append((tid_, side))
             i += 1
         cap.release()
@@ -591,6 +596,10 @@ def main():
                         real_boxes = [t['bbox'] for t in out_frames[k]['tracks']
                                       if not t.get('interpolated') and not (r1['team'] in ('A', 'B') and t.get('team') in ('A', 'B') and r1['team'] != t.get('team'))]
                         if real_boxes and float(iou_matrix([bk], real_boxes).max()) >= a.interp_max_iou:
+                            continue
+                        cross_real = [t['bbox'] for t in out_frames[k]['tracks']
+                                      if not t.get('interpolated') and r1['team'] in ('A', 'B') and t.get('team') in ('A', 'B') and r1['team'] != t.get('team')]
+                        if cross_real and float(iou_matrix([bk], cross_real).max()) >= 0.75:
                             continue
                     out_frames[k]['tracks'].append(dict(track_id=oid, conf=c_int, bbox=bk, team=r1['team'], interpolated=True))
                     n_interpolated += 1

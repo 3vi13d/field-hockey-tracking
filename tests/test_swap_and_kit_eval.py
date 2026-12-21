@@ -13,7 +13,8 @@ class TestSwapAndKitEval(unittest.TestCase):
                 for k in range(3)
             },
         }
-        # k=0 (wf=60): tid 1 (A); k=1 (wf=66): tid 2 (B) overlaps tid 1 -> cross_team_crossing;
+        # k=0 (wf=60): tid 1 (A); k=1 (wf=66): tid 2 (B) overlaps tid 1 -> cross_team_crossing
+        # (and tid 1 is still on GT with IoU > 0.5 -> eval_ambig_opp_passby);
         # k=2 (wf=72): tid 1 (A) returns -> pingpong_swaps == 2
         frames = []
         for wf in range(60, 73):
@@ -21,7 +22,7 @@ class TestSwapAndKitEval(unittest.TestCase):
                 trs = [{"track_id": 1, "conf": 0.9, "bbox": [500, 300, 540, 400], "team": "A"}]
             elif wf == 66:
                 trs = [
-                    {"track_id": 2, "conf": 0.9, "bbox": [500, 300, 540, 400], "team": "B"},
+                    {"track_id": 2, "conf": 0.9, "bbox": [500, 300, 540, 400], "team": "B", "interpolated": True},
                     {"track_id": 1, "conf": 0.9, "bbox": [510, 300, 550, 400], "team": "A"},
                 ]
             elif wf == 72:
@@ -41,6 +42,11 @@ class TestSwapAndKitEval(unittest.TestCase):
             self.assertEqual(res["total_swaps"], 2)
             self.assertEqual(res["counts"].get("cross_team_crossing"), 2)
             self.assertEqual(res["pingpong_swaps"], 2)
+            self.assertEqual(res["eval_ambig_passby_swaps"], 1)
+            self.assertEqual(res["interpolated_target_swaps"], 1)
+            self.assertTrue(res["events"][0]["eval_ambig_opp_passby"])
+            self.assertTrue(res["events"][0]["to_interpolated"])
+            self.assertGreaterEqual(res["events"][0]["frm_iou_at_wf"], 0.5)
 
     def test_kit_generalisation_1fps_format(self):
         gt = {

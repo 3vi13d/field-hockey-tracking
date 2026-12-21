@@ -9,6 +9,12 @@ Categories:
   - same_team_crossing:      a same-team track overlapped or passed within 0.6 box heights in the window
   - gap_fragmentation:       old ID ended and new ID started across a dropout gap with no crossing
   - concurrent_handoff:      both IDs co-existed on the switch frame (duplicate box / split handoff)
+
+Additional per-event diagnostics:
+  - eval_ambig_opp_passby:   True when the previous track is still on the GT box (IoU >= thr) at the
+                             switch frame and an opposite-team track merely edged it out on IoU
+                             (unlabeled-opponent pass-by ambiguity in partial-GT evaluation)
+  - to_interpolated:         True when the newly matched box on the switch frame is interpolated
 """
 import argparse
 import collections
@@ -16,7 +22,7 @@ import json
 import time
 import numpy as np
 from common import iou_matrix
-from eval_tracks import evaluate
+from eval_tracks import evaluate, load_gt
 
 
 def _near_edge(bbox, img_w, img_h, margin=40.0):
@@ -35,6 +41,7 @@ def analyze_swaps(track_file, gt_path, first=60, step=6, n_labels=150, thr=0.5,
                   img_w=1920, img_h=1080, edge_margin=40.0, overlap_iou=0.20):
     t0 = time.perf_counter()
     ev = evaluate(track_file, gt_path, thr=thr, first=first, step=step, n_labels=n_labels)
+    gt_boxes, _, _ = load_gt(gt_path)
     T = json.load(open(track_file))
     by_wf = {f['win_frame']: f['tracks'] for f in T['frames']}
 
@@ -94,6 +101,20 @@ def analyze_swaps(track_file, gt_path, first=60, step=6, n_labels=150, thr=0.5,
             frm_end = tid_span.get(frm, (wf0, wf0))[1]
             to_start = tid_span.get(to, (wf1, wf1))[0]
 
+            # Check whether frm was still on the GT player at wf1 (eval pass-by ambiguity)
+            by_id_wf1 = {tr['track_id']: tr for tr in by_wf.get(wf1, [])}
+            gt_b1 = gt_boxes.get(sw['k'], {}).get(pid)
+            frm_iou_wf1 = 0.0
+            if gt_b1 is not None and frm in by_id_wf1:
+                frm_iou_wf1 = float(iou_matrix([by_id_wf1[frm]['bbox']], [gt_b1])[0][0])
+            to_interpolated = bool(by_id_wf1[to].get('interpolated', False)) if to in by_id_wf1 else False
+            eval_ambig = bool(
+                frm_iou_wf1 >= thr
+                and t_frm != 'unknown'
+                and t_to != 'unknown'
+                and t_frm != t_to
+            )
+
             if edge_hit:
                 cat = 'frame_edge_exit_reentry'
             elif cross_cross:
@@ -121,10 +142,13 @@ def analyze_swaps(track_file, gt_path, first=60, step=6, n_labels=150, thr=0.5,
                 frm_end_wf=frm_end,
                 to_start_wf=to_start,
                 concurrent=concurrent,
+                frm_iou_at_wf=round(frm_iou_wf1, 3),
+                to_interpolated=to_interpolated,
+                eval_ambig_opp_passby=eval_ambig,
                 category=cat,
             ))
 
-    # Count ping-pong swaps (A -> B -> A within <= 3 label frames on the same player)
+    # Count ping-pong swaps (A -> B -> A within <= 5 label frames on the same player)
     pingpong = 0
     for i in range(len(events) - 1):
         a, b = events[i], events[i + 1]
@@ -138,6 +162,8 @@ def analyze_swaps(track_file, gt_path, first=60, step=6, n_labels=150, thr=0.5,
         team_flip_swaps=sum(1 for e in events if e['frm_team'] != e['to_team']),
         concurrent_swaps=sum(1 for e in events if e['concurrent']),
         pingpong_swaps=pingpong,
+        eval_ambig_passby_swaps=sum(1 for e in events if e['eval_ambig_opp_passby']),
+        interpolated_target_swaps=sum(1 for e in events if e['to_interpolated']),
         counts=dict(counts),
         runtime_ms=round(el * 1000.0, 2),
         events=events,
@@ -158,7 +184,12 @@ def main():
     a = ap.parse_args()
 
     res = analyze_swaps(a.tracks, a.gt, a.first, a.step, a.n_labels, a.thr, a.img_w, a.img_h)
-    print(f"{res['name']}: {res['total_swaps']} swaps (team_flips={res['team_flip_swaps']}, concurrent={res['concurrent_swaps']}, pingpong={res['pingpong_swaps']}, {res['runtime_ms']:.1f} ms)")
+    print(
+        f"{res['name']}: {res['total_swaps']} swaps "
+        f"(team_flips={res['team_flip_swaps']}, concurrent={res['concurrent_swaps']}, "
+        f"pingpong={res['pingpong_swaps']}, eval_ambig_passby={res['eval_ambig_passby_swaps']}, "
+        f"to_interp={res['interpolated_target_swaps']}, {res['runtime_ms']:.1f} ms)"
+    )
     for cat, cnt in sorted(res['counts'].items(), key=lambda x: -x[1]):
         pct = 100.0 * cnt / max(1, res['total_swaps'])
         print(f"  {cat:26s}: {cnt:3d} ({pct:5.1f}%)")

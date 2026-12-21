@@ -44,7 +44,8 @@ def _infer_step(frames):
 
 
 def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_min_frames=2,
-                            relock_max_gap=4, gap_relock=10, relock_dist=150.0, step=None):
+                            relock_max_gap=4, gap_relock=10, relock_dist=150.0, step=None,
+                            resume_dist_strict=80.0):
     """Enforce max physical speed, reject bounce-back excursions, and require re-lock confirmation."""
     frames = sorted(track)
     if step is None:
@@ -82,8 +83,13 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
             j += 1
         return count >= relock_min_frames
 
-    def old_traj_resumes(idx, last_f, last_p):
-        """Return True if a detection within eff_bounce frames of last_f is physically consistent with last_p."""
+    def old_traj_resumes(idx, last_f, last_p, cand_p=None, strict=False):
+        """Return True if a detection within eff_bounce frames of last_f is physically consistent with last_p.
+
+        strict=True (distant re-lock after a gap > gap_relock): a later detection only counts as the old
+        path resuming if it is closer to the old position than to the new candidate position and lies
+        within resume_dist_strict px of the old position. The loose 250 px test wrongly treated the
+        continuation of the new (real) path as an old-path return."""
         j = idx + 1
         while j < len(det):
             nf = det[j]
@@ -92,7 +98,11 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
                 break
             np_ = track[nf]
             dist = float(np.hypot(np_[0] - last_p[0], np_[1] - last_p[1]))
-            if dist / max(df, 1) <= max_speed and dist <= 250.0:
+            if strict:
+                d_new = float(np.hypot(np_[0] - cand_p[0], np_[1] - cand_p[1]))
+                if dist < d_new and dist <= resume_dist_strict:
+                    return True
+            elif dist / max(df, 1) <= max_speed and dist <= 250.0:
                 return True
             j += 1
         return False
@@ -122,7 +132,8 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
         else:
             # Physically impossible jump or distant re-lock after gap.
             # If the original trajectory resumes shortly, this is a bounce-back false positive.
-            if df <= eff_bounce and old_traj_resumes(idx, last_f, last_p):
+            distant_relock = df > eff_gap_relock and dist > relock_dist
+            if df <= eff_bounce and old_traj_resumes(idx, last_f, last_p, cand_p=p, strict=distant_relock):
                 removed.append(f)
                 continue
             if is_confirmed(idx):
@@ -134,7 +145,8 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
     return out, sorted(removed)
 
 
-def reject_bounce_spikes(track, max_spike_len=3, spike_dev=120.0, spike_win=15, max_speed=85.0):
+def reject_bounce_spikes(track, max_spike_len=3, spike_dev=120.0, spike_win=15, max_speed=85.0,
+                         wide_spike_win=35, wide_anchor_dist=60.0, wide_anchor_speed=5.0):
     """Post-pass: drop any remaining 1..max_spike_len outlier runs between clean neighbours."""
     out = dict(track)
     removed = []
@@ -150,24 +162,27 @@ def reject_bounce_spikes(track, max_spike_len=3, spike_dev=120.0, spike_win=15, 
                 a = fr[i - 1]
                 b = fr[i + run_len]
                 run = fr[i:i + run_len]
-                if run[0] - a <= spike_win and b - run[-1] <= spike_win:
-                    pa, pb = out[a], out[b]
-                    anchor_dist = float(np.hypot(pb[0] - pa[0], pb[1] - pa[1]))
-                    anchor_spd = anchor_dist / max(b - a, 1)
-                    if anchor_spd <= max_speed:
-                        devs = []
+                pa, pb = out[a], out[b]
+                anchor_dist = float(np.hypot(pb[0] - pa[0], pb[1] - pa[1]))
+                anchor_spd = anchor_dist / max(b - a, 1)
+                in_normal = (run[0] - a <= spike_win and b - run[-1] <= spike_win and anchor_spd <= max_speed)
+                in_wide = (wide_spike_win > spike_win
+                           and run[0] - a <= wide_spike_win and b - run[-1] <= wide_spike_win
+                           and anchor_dist <= wide_anchor_dist and anchor_spd <= wide_anchor_speed)
+                if in_normal or in_wide:
+                    devs = []
+                    for f in run:
+                        p = out[f]
+                        t = (f - a) / (b - a)
+                        ix = pa[0] + t * (pb[0] - pa[0])
+                        iy = pa[1] + t * (pb[1] - pa[1])
+                        devs.append(float(np.hypot(p[0] - ix, p[1] - iy)))
+                    if min(devs) > spike_dev and anchor_dist < min(devs):
                         for f in run:
-                            p = out[f]
-                            t = (f - a) / (b - a)
-                            ix = pa[0] + t * (pb[0] - pa[0])
-                            iy = pa[1] + t * (pb[1] - pa[1])
-                            devs.append(float(np.hypot(p[0] - ix, p[1] - iy)))
-                        if min(devs) > spike_dev and anchor_dist < min(devs):
-                            for f in run:
-                                out[f] = None
-                                removed.append(f)
-                            changed = True
-                            break
+                            out[f] = None
+                            removed.append(f)
+                        changed = True
+                        break
                 i += 1
     return out, sorted(set(removed))
 

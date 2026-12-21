@@ -25,6 +25,7 @@ ap.add_argument('--start', type=int, default=0, help='first video frame to rende
 ap.add_argument('--end', type=int, default=-1, help='last video frame to render (inclusive, -1 = end)')
 ap.add_argument('--min_conf', type=float, default=0.30)
 ap.add_argument('--title', default='Field hockey tracking')
+ap.add_argument('--max_trail_speed', type=float, default=85.0, help='max ball speed (px/frame) to connect trail segments')
 a = ap.parse_args()
 
 T = json.load(open(a.tracks))
@@ -71,7 +72,10 @@ while True:
         img = f.copy()
         pts = [h for h in hist if i - h[0] <= 12]
         for a_, b_ in zip(pts, pts[1:]):
-            if b_[0] - a_[0] > 6:
+            df = b_[0] - a_[0]
+            if df <= 0 or df > 3:
+                continue
+            if float(np.hypot(b_[1] - a_[1], b_[2] - a_[2])) / df > a.max_trail_speed:
                 continue
             age = i - b_[0]; al = max(0.15, 1 - age / 13)
             col = tuple(int(c * al) for c in (0, 230, 255))

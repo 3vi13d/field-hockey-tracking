@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Adaptive per-game kit classifier v3.2: upper+lower kit clustering, explicit umpire/gk roles
-(neon yellow / neon pink-red officials and teal-cyan / dark-smock goalkeepers, strictly far from both
-outfield team centroids, with optional pitch-homography near-goal gating), and general mid-track
-team-flip + non-team-flip splitting.
+"""Adaptive per-game kit classifier v3.3: 3-band (jersey + shorts/skirt + socks) discriminative
+kit model, explicit umpire/gk roles (neon yellow / neon pink-red officials and teal-cyan / dark-smock
+goalkeepers, strictly far from both outfield team centroids, with optional pitch-homography near-goal
+gating), and general mid-track team-flip + non-team-flip splitting.
 
 Input should be the on-field tracks from pitch_mask.py, so off-field objects do not take part in the clustering.
 
@@ -14,6 +14,7 @@ import cv2, numpy as np
 from sklearn.cluster import KMeans
 
 NON_TEAM_LABELS = ('other', 'umpire', 'gk')
+BAND_NAMES = ('up', 'mid', 'sock')
 
 
 def is_dark_gk_color(up3, sat, cent_dark, cent_light, is_far,
@@ -57,6 +58,182 @@ def is_white_jersey_with_dark_overlay(white_frac, sat, cent_dark, cent_light,
     if (not np.isnan(sat)) and float(sat) > max_sat:
         return False
     return True
+
+
+def _region_lab_median(lab_img, mask_ok, y0, y1, x0, x1, min_frac=0.15, min_px=5):
+    c = lab_img[y0:y1, x0:x1]
+    m = mask_ok[y0:y1, x0:x1]
+    if c.size == 0 or m.sum() < max(min_px, min_frac * m.size):
+        return [np.nan, np.nan, np.nan], None
+    px = c[m].astype(float)
+    return [
+        float(np.median(px[:, 0])),
+        float(np.median(px[:, 1])) - 128.0,
+        float(np.median(px[:, 2])) - 128.0,
+    ], px
+
+
+def extract_box_3band_features(frame, bbox):
+    """Extract grass-masked 3-band Lab medians (upper jersey, mid shorts/skirt, lower socks/shins)
+    plus upper-torso HSV hue, saturation, and neutral-white pixel share.
+
+    Returns 12 floats: [up_L, up_a, up_b, mid_L, mid_a, mid_b, sock_L, sock_a, sock_b, hue, sat, white_frac].
+    """
+    x1, y1, x2, y2 = [int(round(z)) for z in bbox]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
+    c = frame[y1:y2, x1:x2]
+    if c.size == 0 or c.shape[0] < 6 or c.shape[1] < 4:
+        return [np.nan] * 12
+    hsv = cv2.cvtColor(c, cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (30, 40, 30), (95, 255, 255))
+    green = cv2.dilate(green, np.ones((3, 3), np.uint8))
+    ok = green == 0
+    lab = cv2.cvtColor(c, cv2.COLOR_BGR2Lab)
+    h, w = c.shape[:2]
+
+    y_u0, y_u1 = int(0.15 * h), max(int(0.15 * h) + 1, int(0.45 * h))
+    y_m0, y_m1 = int(0.48 * h), max(int(0.48 * h) + 1, int(0.68 * h))
+    y_s0, y_s1 = int(0.70 * h), max(int(0.70 * h) + 1, int(0.88 * h))
+    x_0, x_1 = int(0.25 * w), max(int(0.25 * w) + 1, int(0.75 * w))
+    xs_0, xs_1 = int(0.20 * w), max(int(0.20 * w) + 1, int(0.80 * w))
+
+    up, up_px = _region_lab_median(lab, ok, y_u0, y_u1, x_0, x_1, min_frac=0.15, min_px=4)
+    mid, _ = _region_lab_median(lab, ok, y_m0, y_m1, x_0, x_1, min_frac=0.15, min_px=4)
+    sock, _ = _region_lab_median(lab, ok, y_s0, y_s1, xs_0, xs_1, min_frac=0.10, min_px=5)
+
+    if up_px is None:
+        white_frac = np.nan
+    else:
+        up_chroma = np.hypot(up_px[:, 1] - 128.0, up_px[:, 2] - 128.0)
+        white_frac = float(np.mean((up_px[:, 0] >= 195.0) & (up_chroma <= 7.5)))
+
+    hs = hsv[y_u0:y_u1, x_0:x_1]
+    hs_ok = ok[y_u0:y_u1, x_0:x_1]
+    if hs.size == 0 or hs_ok.sum() < 0.15 * hs_ok.size:
+        hue_sat = [np.nan, np.nan]
+    else:
+        px = hs[hs_ok].astype(float)
+        chrom = px[px[:, 1] > 40]
+        hue_sat = [float(np.median(chrom[:, 0])) if len(chrom) > 5 else np.nan, float(np.median(px[:, 1]))]
+
+    return up + mid + sock + hue_sat + [white_frac]
+
+
+def fit_3band_kit_model(band_feats, cluster_labels, inlier_masks, track_weights, dark_cluster,
+                        box_band_obs=None, min_band_sep=0.8, max_mid_weight=0.30,
+                        max_sock_weight=0.65, std_floor=6.0,
+                        lower_weight_scale=1.0, sock_weight_scale=1.0):
+    """Learn per-match 3-band team prototypes ('A'=dark, 'B'=light) and adaptive band weights.
+
+    When box_band_obs is supplied ({band: {'A': (M_A, 3), 'B': (M_B, 3)}}), pooled within-team std
+    is computed at observation (frame) level so frame-to-frame noise in shorts/socks is reflected
+    in each band's Fisher separation and adaptive weight.
+    """
+    def _wmean(P, w):
+        return (P * w[:, None]).sum(0) / max(float(w.sum()), 1e-9)
+
+    def _wvar(P, w, mean):
+        diff = P - mean[None, :]
+        return ((diff ** 2) * w[:, None]).sum(0) / max(float(w.sum()), 1e-9)
+
+    team_of_c = {dark_cluster: 'A', 1 - dark_cluster: 'B'}
+    cent = {}
+    sd = {}
+    sep = {}
+    axis = {}
+    midpt = {}
+
+    for b in BAND_NAMES:
+        B = np.asarray(band_feats[b], dtype=float)
+        cent[b] = {}
+        vars_ab = {}
+        valid_both = True
+        for c in (0, 1):
+            tname = team_of_c[c]
+            m = np.asarray(inlier_masks[c], dtype=bool) & (~np.isnan(B).any(axis=1))
+            if int(m.sum()) < 2:
+                m = (np.asarray(cluster_labels) == c) & (~np.isnan(B).any(axis=1))
+            if int(m.sum()) < 1:
+                valid_both = False
+                break
+            w = np.asarray(track_weights[m], dtype=float)
+            mu_c = _wmean(B[m], w)
+            cent[b][tname] = mu_c
+            if box_band_obs is not None and b in box_band_obs and len(box_band_obs[b].get(tname, ())) >= 5:
+                arr = np.asarray(box_band_obs[b][tname], dtype=float)
+                vars_ab[tname] = np.var(arr, axis=0)
+            else:
+                vars_ab[tname] = _wvar(B[m], w, mu_c) if int(m.sum()) >= 2 else np.full(3, std_floor ** 2)
+        if not valid_both:
+            cent[b] = {'A': np.zeros(3), 'B': np.zeros(3)}
+            sd[b] = np.full(3, std_floor)
+            sep[b] = 0.0
+            axis[b] = np.zeros(3)
+            midpt[b] = np.zeros(3)
+            continue
+        pooled = np.sqrt(0.5 * (vars_ab['A'] + vars_ab['B']))
+        sd[b] = np.maximum(pooled, std_floor)
+        diff_z = (cent[b]['B'] - cent[b]['A']) / sd[b]
+        sep_b = float(np.linalg.norm(diff_z))
+        sep[b] = sep_b
+        axis[b] = (diff_z / sep_b) if sep_b > 1e-6 else np.zeros(3)
+        midpt[b] = 0.5 * (cent[b]['A'] + cent[b]['B'])
+
+    ref_sep = max(sep['up'] - min_band_sep, 1.0)
+    w_up = 1.0
+    w_mid = float(np.clip((sep['mid'] - min_band_sep) / ref_sep, 0.0, max_mid_weight)) * float(lower_weight_scale)
+    w_sock = float(np.clip((sep['sock'] - min_band_sep) / ref_sep, 0.0, max_sock_weight)) * float(sock_weight_scale)
+
+    return dict(
+        cent=cent,
+        sd=sd,
+        sep=sep,
+        axis=axis,
+        midpt=midpt,
+        weights=dict(up=w_up, mid=w_mid, sock=w_sock),
+    )
+
+
+def score_3band_team(up3, mid3, sock3, model):
+    """Compute bounded weighted 3-band team score using normalized Euclidean distance differences.
+
+    Per band b:
+      s_b = (d(x_b, A_b) - d(x_b, B_b)) / sep_b
+    By the triangle inequality, s_b is strictly bounded in [-1.0, +1.0] (-1.0 at Team A's centroid,
+    +1.0 at Team B's centroid, 0.0 when equidistant), and naturally shrinks toward 0 for off-axis
+    outliers (such as sunlit kits passing through deep shadow) where both dA and dB are large.
+    Missing (NaN) bands are skipped cleanly.
+
+    Returns (score, margin, up_score, sock_score) where score < 0 favors 'A', score >= 0 favors 'B',
+    margin = abs(score), and up_score/sock_score are individual band scores (0.0 if unavailable).
+    """
+    obs = dict(up=up3, mid=mid3, sock=sock3)
+    w_sum = 0.0
+    s_sum = 0.0
+    up_score = 0.0
+    sock_score = 0.0
+    for b in BAND_NAMES:
+        w = model['weights'][b]
+        if w <= 0.0 or model['sep'][b] <= 1e-6:
+            continue
+        x = obs[b]
+        if x is None or np.isnan(x).any():
+            continue
+        s = model['sd'][b]
+        dAb = float(np.linalg.norm((x - model['cent'][b]['A']) / s))
+        dBb = float(np.linalg.norm((x - model['cent'][b]['B']) / s))
+        sb = (dAb - dBb) / model['sep'][b]
+        s_sum += w * sb
+        w_sum += w
+        if b == 'up':
+            up_score = sb
+        elif b == 'sock':
+            sock_score = sb
+    if w_sum <= 1e-9:
+        return 0.0, 0.0, 0.0, 0.0
+    score = s_sum / w_sum
+    return float(score), float(abs(score)), float(up_score), float(sock_score)
 
 
 def classify_non_team_role(kind, pitch_xy=None, goal_margin_yd=18.0,
@@ -142,6 +319,67 @@ def suppress_other_sandwiches(long_runs, sandwich_min_run=50):
     return runs
 
 
+
+def has_crossing_or_jump(o, c_pos, by_frame, tid, window=20, max_dist_h=0.50,
+                         min_iou=0.12, min_gap=3, jump_h=0.50):
+    """True if a candidate A <-> B split at observation index c_pos coincides with a physical
+    track-switch mechanism: another track nearby/overlapping within +-window frames, a frame gap
+    >= min_gap, or a sudden bbox center jump >= jump_h * box_height.
+
+    Prevents isolated players walking through tree shadows or uneven lighting from being falsely
+    split into opposite teams when no other player is nearby.
+    """
+    if c_pos <= 0 or c_pos >= len(o):
+        return False
+    cut_frame = int(o[c_pos][0])
+    lo_idx = max(0, c_pos - window)
+    hi_idx = min(len(o) - 1, c_pos + window)
+
+    # 1. Check for frame gap or sudden center jump near the cut
+    for q in range(max(1, c_pos - 5), min(len(o), c_pos + 6)):
+        f0, j0 = o[q - 1][0], o[q - 1][1]
+        f1, j1 = o[q][0], o[q][1]
+        if f1 - f0 >= min_gap:
+            return True
+        tr0 = by_frame.get(f0, [])
+        tr1 = by_frame.get(f1, [])
+        if j0 < len(tr0) and j1 < len(tr1):
+            b0, b1 = tr0[j0]['bbox'], tr1[j1]['bbox']
+            h = max(1.0, 0.5 * ((b0[3] - b0[1]) + (b1[3] - b1[1])))
+            dc = float(np.hypot(0.5 * (b1[0] + b1[2]) - 0.5 * (b0[0] + b0[2]),
+                                0.5 * (b1[1] + b1[3]) - 0.5 * (b0[1] + b0[3])))
+            if dc >= jump_h * h:
+                return True
+
+    # 2. Check for another track nearby or overlapping within +-window frames of cut_frame
+    for q in range(lo_idx, hi_idx + 1):
+        fi, ji = int(o[q][0]), int(o[q][1])
+        if abs(fi - cut_frame) > window:
+            continue
+        trs = by_frame.get(fi, [])
+        if ji >= len(trs):
+            continue
+        mb = trs[ji]['bbox']
+        mcx, mcy = 0.5 * (mb[0] + mb[2]), 0.5 * (mb[1] + mb[3])
+        mh = max(1.0, mb[3] - mb[1])
+        marea = max(1.0, (mb[2] - mb[0]) * (mb[3] - mb[1]))
+        for k, other in enumerate(trs):
+            if k == ji or other.get('track_id') == tid:
+                continue
+            ob = other['bbox']
+            ocx, ocy = 0.5 * (ob[0] + ob[2]), 0.5 * (ob[1] + ob[3])
+            if float(np.hypot(mcx - ocx, mcy - ocy)) <= max_dist_h * mh:
+                return True
+            ix1, iy1 = max(mb[0], ob[0]), max(mb[1], ob[1])
+            ix2, iy2 = min(mb[2], ob[2]), min(mb[3], ob[3])
+            if ix2 > ix1 and iy2 > iy1:
+                inter = (ix2 - ix1) * (iy2 - iy1)
+                oarea = max(1.0, (ob[2] - ob[0]) * (ob[3] - ob[1]))
+                if inter / max(marea + oarea - inter, 1e-6) >= min_iou:
+                    return True
+    return False
+
+
 def is_edge_sliver(bboxes, frame_w, edge_px=4.0, min_edge_share=0.90, max_wh=0.25):
     """True if a track/segment is a thin sliver clipped at the left or right frame edge.
 
@@ -182,12 +420,13 @@ def main():
     ap.add_argument('--dark_gk_max_chroma', type=float, default=12.0)
     ap.add_argument('--dark_gk_max_sat', type=float, default=30.0)
     ap.add_argument('--dark_gk_dark_l', type=float, default=78.0, help='upper-torso Lab L at or below which a low-chroma dark goalkeeper smock is accepted regardless of saturation')
-    ap.add_argument('--lower_weight', type=float, default=0.45, help='weight of lower-kit (skirt/shorts) Lab features in A/B team voting')
+    ap.add_argument('--lower_weight', type=float, default=1.0, help='multiplier on adaptive mid-band (shorts/skirt) weight')
+    ap.add_argument('--sock_weight', type=float, default=1.0, help='multiplier on adaptive sock-band weight')
     ap.add_argument('--white_jersey_min_frac', type=float, default=0.15, help='min bright neutral-white pixel share in upper torso to rescue white jerseys with dark numbers/shadows')
     ap.add_argument('--other_split_run', type=int, default=20, help='min smoothed run length to split REF/GK <-> team')
     ap.add_argument('--other_sandwich_min_run', type=int, default=50, help='min run length to keep an A->other->A or other->A->other sandwich')
     ap.add_argument('--team_split_run', type=int, default=25, help='min smoothed run length to split Team A <-> Team B')
-    ap.add_argument('--team_split_margin', type=float, default=0.35, help='min centroid distance margin (in sep units) to confirm an A <-> B split')
+    ap.add_argument('--team_split_margin', type=float, default=0.40, help='min 3-band score margin (0..1.5) to confirm an A <-> B split')
     a = ap.parse_args()
 
     T = json.load(open(a.tracks))
@@ -198,100 +437,63 @@ def main():
         if 'H_img_to_pitch_yd' in npz:
             H_yd = npz['H_img_to_pitch_yd']
 
-    def region_feat(img, mask_ok, y0, y1, x0, x1):
-        c = img[y0:y1, x0:x1]; m = mask_ok[y0:y1, x0:x1]
-        if c.size == 0 or m.sum() < 0.15 * m.size:
-            return [np.nan, np.nan, np.nan], None
-        px = c[m].astype(float)
-        return [float(np.median(px[:, 0])), float(np.median(px[:, 1])) - 128, float(np.median(px[:, 2])) - 128], px
-
-    def box_feat(f, b):
-        x1, y1, x2, y2 = [int(round(z)) for z in b]
-        x1, y1 = max(0, x1), max(0, y1); x2, y2 = min(f.shape[1], x2), min(f.shape[0], y2)
-        c = f[y1:y2, x1:x2]
-        if c.size == 0 or c.shape[0] < 6 or c.shape[1] < 4:
-            return [np.nan] * 9
-        hsv = cv2.cvtColor(c, cv2.COLOR_BGR2HSV)
-        green = cv2.inRange(hsv, (30, 40, 30), (95, 255, 255))
-        green = cv2.dilate(green, np.ones((3, 3), np.uint8))
-        ok = green == 0
-        lab = cv2.cvtColor(c, cv2.COLOR_BGR2Lab)
-        h, w = c.shape[:2]
-        y_u0, y_u1 = int(.15 * h), max(int(.15 * h) + 1, int(.45 * h))
-        y_l0, y_l1 = int(.50 * h), max(int(.50 * h) + 1, int(.72 * h))
-        x_0, x_1 = int(.25 * w), max(int(.25 * w) + 1, int(.75 * w))
-        up, up_px = region_feat(lab, ok, y_u0, y_u1, x_0, x_1)
-        lo, _ = region_feat(lab, ok, y_l0, y_l1, x_0, x_1)
-        if up_px is None:
-            white_frac = np.nan
-        else:
-            up_chroma = np.hypot(up_px[:, 1] - 128.0, up_px[:, 2] - 128.0)
-            white_frac = float(np.mean((up_px[:, 0] >= 195.0) & (up_chroma <= 7.5)))
-        hs = hsv[y_u0:y_u1, x_0:x_1]
-        hs_ok = ok[y_u0:y_u1, x_0:x_1]
-        if hs.size == 0 or hs_ok.sum() < 0.15 * hs_ok.size:
-            hue_sat = [np.nan, np.nan]
-        else:
-            px = hs[hs_ok].astype(float)
-            chrom = px[px[:, 1] > 40]
-            hue_sat = [float(np.median(chrom[:, 0])) if len(chrom) > 5 else np.nan, float(np.median(px[:, 1]))]
-        return up + lo + hue_sat + [white_frac]
-
     t0 = time.perf_counter()
     cap = cv2.VideoCapture(a.video); feats = {}; i = 0
     frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 0
     obs = collections.defaultdict(list)  # tid -> list of (frame, j, conf, height)
     heights = []
     while True:
-        ok, f = cap.read()
-        if not ok: break
-        for j, t in enumerate(by.get(i, [])):
-            feats[(i, j)] = box_feat(f, t['bbox'])
-            obs[t['track_id']].append((i, j, t.get('conf', 1.0), t['bbox'][3] - t['bbox'][1]))
-            heights.append(t['bbox'][3] - t['bbox'][1])
+        ok_r, fr = cap.read()
+        if not ok_r: break
+        if i in by:
+            for j, tr in enumerate(by[i]):
+                feats[(i, j)] = extract_box_3band_features(fr, tr['bbox'])
+                h = tr['bbox'][3] - tr['bbox'][1]
+                obs[tr['track_id']].append((i, j, tr.get('conf', 1.0), h))
+                heights.append(h)
         i += 1
     cap.release()
 
+    # ---- 3. track-level median features & unsupervised 2-team KMeans on upper-shirt Lab
     tids = sorted(obs)
-    X = []; meta = []
+    X_full, meta = [], []
     for tid in tids:
         o = obs[tid]
         sel = [x for x in o if x[2] >= 0.30] or o
         F = np.array([feats[(x[0], x[1])] for x in sel], float)
         with np.errstate(all='ignore'):
             v = np.nanmedian(F, axis=0)
-        X.append(v); meta.append(dict(tid=tid, n=len(o), h=float(np.median([x[3] for x in o]))))
-    X = np.array(X)
-    HS = X[:, 6:8].copy()
+        X_full.append(v); meta.append(dict(tid=tid, n=len(o), h=float(np.median([x[3] for x in o]))))
+    X_full = np.array(X_full, float)
+    HS = X_full[:, 9:11].copy()
     for c in range(2):
         col = HS[:, c]; med = np.nanmedian(col); col[np.isnan(col)] = med
     meta_n = np.array([m['n'] for m in meta])
-    X = X[:, :6]
-    for c in range(X.shape[1]):
-        col = X[:, c]; med = np.nanmedian(col); col[np.isnan(col)] = med
+    S = X_full[:, 0:3].copy()
+    M_raw = X_full[:, 3:6].copy()
+    K_raw = X_full[:, 6:9].copy()
+    for c in range(3):
+        col = S[:, c]; med = np.nanmedian(col); col[np.isnan(col)] = med
     med_h = float(np.median(heights)) if heights else 100.0
     fit = np.array([m['n'] >= a.min_len and 0.6 * med_h <= m['h'] <= 1.6 * med_h for m in meta])
     if fit.sum() < 4: fit = np.ones(len(meta), bool)
 
     # Upper-shirt standardized space for primary 2-team clustering & REF/GK outlier detection
-    S = X[:, :3]
     mu, sd = S[fit].mean(0), S[fit].std(0); sd = np.where(sd > 1e-6, sd, 1.0)
     Z = (S - mu) / sd
     km = KMeans(n_clusters=2, n_init=20, random_state=0).fit(Z[fit])
     lab = km.predict(Z)
-    shirtL = [np.median([X[k, 0] for k in range(len(X)) if lab[k] == c]) for c in (0, 1)]
+    shirtL = [np.median([S[k, 0] for k in range(len(S)) if lab[k] == c]) for c in (0, 1)]
     dark = int(np.argmin(shirtL))
     team_name = {dark: 'A', 1 - dark: 'B'}
     v1_team = {meta[k]['tid']: team_name[lab[k]] for k in range(len(meta))}
 
-    # ---- 4. robust team centroids (upper shirt AND lower kit) + REF/GK bucket
+    # ---- 4. robust upper-shirt centroids + REF/GK outlier detection (upper torso only, never socks)
     def wmean(P, w):
         return (P * w[:, None]).sum(0) / max(w.sum(), 1e-9)
     W = np.array([m['n'] for m in meta], float)
     cent = {}
-    cent_lo = {}
-    L_all = X[:, 3:6]
-    mu_lo, sd_lo = L_all[fit].mean(0), L_all[fit].std(0); sd_lo = np.where(sd_lo > 1e-6, sd_lo, 1.0)
+    inlier_masks = {}
     for c in (0, 1):
         m = (lab == c) & fit
         cc = wmean(S[m], W[m])
@@ -300,12 +502,12 @@ def main():
         idx = np.where(m)[0][d <= md + 3 * max(mad, 1e-6)]
         if len(idx) == 0: idx = np.where(m)[0]
         cent[c] = wmean(S[idx], W[idx])
-        cent_lo[c] = wmean(L_all[idx], W[idx])
+        im = np.zeros(len(meta), bool)
+        im[idx] = True
+        inlier_masks[c] = im
 
     Cs = {c: (cent[c] - mu) / sd for c in (0, 1)}
-    Cs_lo = {c: (cent_lo[c] - mu_lo) / sd_lo for c in (0, 1)}
     A_c, B_c = Cs[dark], Cs[1 - dark]
-    A_lo, B_lo = Cs_lo[dark], Cs_lo[1 - dark]
     sep = float(np.linalg.norm(A_c - B_c))
 
     d0 = np.linalg.norm(Z - Cs[0], axis=1); d1 = np.linalg.norm(Z - Cs[1], axis=1)
@@ -335,6 +537,32 @@ def main():
         elif pink[k]: other_kind[tid] = 'pink'
         else: other_kind[tid] = 'yellow'
 
+    # ---- 4b. Collect frame-level observations for clean outfield inliers & fit adaptive 3-band model
+    clean_inliers = {c: (inlier_masks[c] & (~is_other)) for c in (0, 1)}
+    box_band_obs = {b: {'A': [], 'B': []} for b in BAND_NAMES}
+    band_slices = {'up': slice(0, 3), 'mid': slice(3, 6), 'sock': slice(6, 9)}
+    for c in (0, 1):
+        tname = team_name[c]
+        for k in np.where(clean_inliers[c])[0]:
+            tid = meta[k]['tid']
+            for x in obs[tid]:
+                fv = feats[(x[0], x[1])]
+                for b, sl in band_slices.items():
+                    v = fv[sl]
+                    if not np.isnan(v).any():
+                        box_band_obs[b][tname].append(v)
+
+    kit_model = fit_3band_kit_model(
+        band_feats=dict(up=S, mid=M_raw, sock=K_raw),
+        cluster_labels=lab,
+        inlier_masks=clean_inliers,
+        track_weights=W,
+        dark_cluster=dark,
+        box_band_obs=box_band_obs,
+        lower_weight_scale=a.lower_weight,
+        sock_weight_scale=a.sock_weight,
+    )
+
     # ---- 5. per-box 3-class labels + general mid-track team-flip & REF/GK-flip splitting
     idx_of = {meta[k]['tid']: k for k in range(len(meta))}
     h = a.smooth_win // 2
@@ -342,109 +570,98 @@ def main():
     seg_label = {}
     next_id = max(tids) + 1 if tids else 1
     splits = []
-    lw = a.lower_weight
 
-    def team_dists(up3, lo3):
-        zu = (up3 - mu) / sd
-        dA = float(np.linalg.norm(zu - A_c))
-        dB = float(np.linalg.norm(zu - B_c))
-        if lw > 0 and not np.isnan(lo3).any():
-            zl = (lo3 - mu_lo) / sd_lo
-            dA = float(np.hypot(dA, lw * np.linalg.norm(zl - A_lo)))
-            dB = float(np.hypot(dB, lw * np.linalg.norm(zl - B_lo)))
-        return dA, dB
+    def classify_ab(up3, mid3, sock3, sat, wf):
+        score, margin, up_score, sock_score = score_3band_team(up3, mid3, sock3, kit_model)
+        # Rescue white jerseys with dark numbers/overlays or shadowed lower legs:
+        # if upper torso already votes B (up_score > 0), shadowed socks never override a bright white top;
+        # if upper torso is shadowed (up_score <= 0), allow rescue unless socks strongly vote A.
+        if ((up_score >= 0.30 or sock_score > -0.25) and is_white_jersey_with_dark_overlay(
+            wf, sat, cent_dark, cent_light, min_white_frac=a.white_jersey_min_frac
+        )):
+            return 'B', max(margin, 0.5)
+        return ('A' if score < 0.0 else 'B'), margin
 
     def box_class_seq(o):
         """Per observation: 0='A', 1='B', 2=non-team, -1=unknown."""
         out = []
         for x in o:
             fv = feats[(x[0], x[1])]
-            up3 = np.array(fv[:3], float)
-            lo3 = np.array(fv[3:6], float)
-            hue, sat, wf = fv[6], fv[7], fv[8]
-            if np.isnan(up3).any():
+            up3 = np.array(fv[0:3], float)
+            mid3 = np.array(fv[3:6], float)
+            sock3 = np.array(fv[6:9], float)
+            hue, sat, wf = fv[9], fv[10], fv[11]
+            if np.isnan(up3).any() and np.isnan(mid3).any() and np.isnan(sock3).any():
                 out.append(-1); continue
+            if not np.isnan(up3).any():
+                zu = (up3 - mu) / sd
+                dm = min(float(np.linalg.norm(zu - A_c)), float(np.linalg.norm(zu - B_c)))
+                is_far = dm > a.other_d * sep
+                sat_ok = (not np.isnan(sat)) and sat >= a.official_sat
+                yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db)
+                pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da)
+                gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a
+                dgk = is_dark_gk_color(
+                    up3, sat, cent_dark, cent_light, bool(dm > a.dark_gk_d * sep),
+                    dark_team_min_chroma=a.dark_team_min_chroma, dark_gk_dl=a.dark_gk_dl,
+                    dark_gk_max_chroma=a.dark_gk_max_chroma, dark_gk_max_sat=a.dark_gk_max_sat,
+                    dark_gk_dark_l=a.dark_gk_dark_l,
+                )
+                if yel or pnk or gkk or dgk:
+                    out.append(2)
+                    continue
+            ab, _ = classify_ab(up3, mid3, sock3, sat, wf)
+            out.append(0 if ab == 'A' else 1)
+        return np.array(out, int)
+
+    def seg_summary_label(o_seg, fallback):
+        """Classify a segment using its median 3-band kit features and REF/GK role rules."""
+        F = np.array([feats[(x[0], x[1])] for x in o_seg], float)
+        with np.errstate(all='ignore'):
+            med = np.nanmedian(F, axis=0)
+        up3, mid3, sock3 = med[0:3], med[3:6], med[6:9]
+        hue, sat, wf = med[9], med[10], med[11]
+        if np.isnan(up3).any() and np.isnan(mid3).any() and np.isnan(sock3).any():
+            return fallback, 0.0
+        if not np.isnan(up3).any():
             zu = (up3 - mu) / sd
-            dm = min(float(np.linalg.norm(zu - A_c)), float(np.linalg.norm(zu - B_c)))
+            dAu = float(np.linalg.norm(zu - A_c)); dBu = float(np.linalg.norm(zu - B_c))
+            dm = min(dAu, dBu)
             is_far = dm > a.other_d * sep
             sat_ok = (not np.isnan(sat)) and sat >= a.official_sat
-            yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db)
-            pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da)
-            gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a
-            dgk = is_dark_gk_color(
+            yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db) and len(o_seg) >= a.other_min_len
+            pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da) and len(o_seg) >= a.other_min_len
+            gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a and len(o_seg) >= a.gk_min_len
+            dgk = (len(o_seg) >= a.gk_min_len) and is_dark_gk_color(
                 up3, sat, cent_dark, cent_light, bool(dm > a.dark_gk_d * sep),
                 dark_team_min_chroma=a.dark_team_min_chroma, dark_gk_dl=a.dark_gk_dl,
                 dark_gk_max_chroma=a.dark_gk_max_chroma, dark_gk_max_sat=a.dark_gk_max_sat,
                 dark_gk_dark_l=a.dark_gk_dark_l,
             )
             if yel or pnk or gkk or dgk:
-                out.append(2)
-            elif is_white_jersey_with_dark_overlay(
-                wf, sat, cent_dark, cent_light, min_white_frac=a.white_jersey_min_frac
-            ):
-                out.append(1)
-            else:
-                dA, dB = team_dists(up3, lo3)
-                out.append(0 if dA < dB else 1)
-        return np.array(out, int)
-
-    def seg_summary_label(o_seg, fallback):
-        """Classify a segment using its median upper+lower kit features and REF/GK role rules."""
-        F = np.array([feats[(x[0], x[1])] for x in o_seg], float)
-        with np.errstate(all='ignore'):
-            med = np.nanmedian(F, axis=0)
-        up3, lo3 = med[:3], med[3:6]
-        hue, sat, wf = med[6], med[7], med[8]
-        if np.isnan(up3).any():
-            return fallback, 0.0
-        zu = (up3 - mu) / sd
-        dAu = float(np.linalg.norm(zu - A_c)); dBu = float(np.linalg.norm(zu - B_c))
-        dm = min(dAu, dBu)
-        is_far = dm > a.other_d * sep
-        sat_ok = (not np.isnan(sat)) and sat >= a.official_sat
-        yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db) and len(o_seg) >= a.other_min_len
-        pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da) and len(o_seg) >= a.other_min_len
-        gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a and len(o_seg) >= a.gk_min_len
-        dgk = (len(o_seg) >= a.gk_min_len) and is_dark_gk_color(
-            up3, sat, cent_dark, cent_light, bool(dm > a.dark_gk_d * sep),
-            dark_team_min_chroma=a.dark_team_min_chroma, dark_gk_dl=a.dark_gk_dl,
-            dark_gk_max_chroma=a.dark_gk_max_chroma, dark_gk_max_sat=a.dark_gk_max_sat,
-            dark_gk_dark_l=a.dark_gk_dark_l,
-        )
-        if yel or pnk or gkk or dgk:
-            if gkk or dgk:
-                kind = 'goalkeeper'
-            elif pnk:
-                kind = 'pink'
-            else:
-                kind = 'yellow'
-            pxy = project_footpoints(o_seg, T['frames'], H_yd)
-            role = classify_non_team_role(kind, pitch_xy=pxy, goal_margin_yd=a.goal_margin_yd)
-            return role, dm / max(sep, 1e-6)
-        dA, dB = team_dists(up3, lo3)
-        margin = abs(dA - dB) / max(sep, 1e-6)
-        if is_white_jersey_with_dark_overlay(
-            wf, sat, cent_dark, cent_light, min_white_frac=a.white_jersey_min_frac
-        ):
-            return 'B', max(margin, 0.5)
-        return ('A' if dA < dB else 'B'), margin
+                if gkk or dgk:
+                    kind = 'goalkeeper'
+                elif pnk:
+                    kind = 'pink'
+                else:
+                    kind = 'yellow'
+                pxy = project_footpoints(o_seg, T['frames'], H_yd)
+                role = classify_non_team_role(kind, pitch_xy=pxy, goal_margin_yd=a.goal_margin_yd)
+                return role, dm / max(sep, 1e-6)
+        return classify_ab(up3, mid3, sock3, sat, wf)
 
     def boxes_of(o_seg):
         return [T['frames'][x[0]]['tracks'][x[1]]['bbox'] for x in o_seg]
 
     def base_team_label(o_seg, fallback):
-        """Nearest outfield team (A/B) from the segment median kit features, ignoring REF/GK rules."""
+        """Nearest outfield team (A/B) from the segment median 3-band kit features, ignoring REF/GK rules."""
         F = np.array([feats[(x[0], x[1])] for x in o_seg], float)
         with np.errstate(all='ignore'):
             med = np.nanmedian(F, axis=0)
-        if np.isnan(med[:3]).any():
+        if np.isnan(med[0:3]).any() and np.isnan(med[3:6]).any() and np.isnan(med[6:9]).any():
             return fallback if fallback in ('A', 'B') else 'A'
-        if is_white_jersey_with_dark_overlay(
-            med[8], med[7], cent_dark, cent_light, min_white_frac=a.white_jersey_min_frac
-        ):
-            return 'B'
-        dA, dB = team_dists(med[:3], med[3:6])
-        return 'A' if dA < dB else 'B'
+        ab, _ = classify_ab(med[0:3], med[3:6], med[6:9], med[10], med[11])
+        return ab
 
     def guard_edge_sliver(label, o_seg, fallback):
         if label in NON_TEAM_LABELS and is_edge_sliver(boxes_of(o_seg), frame_w):
@@ -493,7 +710,6 @@ def main():
         # Validate cuts by checking each resulting segment's median colour
         valid_cuts = []
         if cand_cuts:
-            # Greedily keep cuts where left and right segments genuinely classify differently with margin
             pts = [0] + cand_cuts + [len(o)]
             cur_start = 0
             for idx_c in range(len(cand_cuts)):
@@ -502,8 +718,11 @@ def main():
                 lab_l, mar_l = seg_summary_label(o[cur_start:c_pos], v1_team[tid])
                 lab_r, mar_r = seg_summary_label(o[c_pos:next_end], v1_team[tid])
                 if lab_l != lab_r:
-                    # For A <-> B flips, require clear centroid margin on both sides so shadows/occlusions don't over-split
-                    if (lab_l in NON_TEAM_LABELS or lab_r in NON_TEAM_LABELS) or (mar_l >= a.team_split_margin and mar_r >= a.team_split_margin):
+                    is_non_team_cut = (lab_l in NON_TEAM_LABELS or lab_r in NON_TEAM_LABELS)
+                    if is_non_team_cut or (
+                        mar_l >= a.team_split_margin and mar_r >= a.team_split_margin
+                        and has_crossing_or_jump(o, c_pos, by, tid)
+                    ):
                         valid_cuts.append(c_pos)
                         cur_start = c_pos
 
@@ -514,7 +733,6 @@ def main():
                 role = classify_non_team_role(other_kind.get(tid), pitch_xy=pxy, goal_margin_yd=a.goal_margin_yd)
                 seg_label[sid] = guard_edge_sliver(role, o, v1_team[tid])
             else:
-                # Use upper+lower kit summary for team assignment (helps dark-shirt players with bare arms)
                 sl, _ = seg_summary_label(o, v1_team[tid])
                 seg_label[sid] = sl if sl in ('A', 'B') else v1_team[tid]
                 seg_label[sid] = guard_edge_sliver(seg_label[sid], o, v1_team[tid])
@@ -539,20 +757,31 @@ def main():
         c = collections.Counter(seg_label[seg_of_box[(x[0], x[1])]] for x in o)
         track_label[tid] = c.most_common(1)[0][0]
     el = time.perf_counter() - t0
-    diag = {str(meta[k]['tid']): dict(n=meta[k]['n'], shirt=[round(float(v), 1) for v in S[k]],
-            lower=[round(float(v), 1) for v in L_all[k]], sat=round(float(HS[k, 1]), 1),
+    diag = {str(meta[k]['tid']): dict(
+            n=meta[k]['n'],
+            shirt=[round(float(v), 1) for v in S[k]],
+            lower=[round(float(v), 1) if np.isfinite(v) else None for v in M_raw[k]],
+            socks=[round(float(v), 1) if np.isfinite(v) else None for v in K_raw[k]],
+            sat=round(float(HS[k, 1]), 1),
             d_min=round(float(dmin[k]), 2), far=bool(far[k]), yellow=bool(yellow[k]), pink=bool(pink[k]),
-            gk=bool(gk[k] or dark_gk[k]), dark_gk=bool(dark_gk[k]), v1=v1_team[meta[k]['tid']], v2=track_label[meta[k]['tid']]) for k in range(len(meta))}
+            gk=bool(gk[k] or dark_gk[k]), dark_gk=bool(dark_gk[k]), v1=v1_team[meta[k]['tid']], v2=track_label[meta[k]['tid']])
+            for k in range(len(meta))}
     json.dump(dict(teams=teams_in, track_team={str(k): v for k, v in track_label.items()}, track_team_v1={str(k): v for k, v in v1_team.items()},
                    other_tracks=sorted(int(meta[k]['tid']) for k in range(len(meta)) if is_other[k]), other_kind={str(k): v for k, v in other_kind.items()},
-                   splits=splits, centroids_lab={team_name[c]: [round(float(v), 1) for v in cent[c]] for c in (0, 1)},
-                   centroids_lower_lab={team_name[c]: [round(float(v), 1) for v in cent_lo[c]] for c in (0, 1)},
+                   splits=splits,
+                   centroids_lab={t: [round(float(v), 1) for v in kit_model['cent']['up'][t]] for t in ('A', 'B')},
+                   centroids_lower_lab={t: [round(float(v), 1) for v in kit_model['cent']['mid'][t]] for t in ('A', 'B')},
+                   centroids_sock_lab={t: [round(float(v), 1) for v in kit_model['cent']['sock'][t]] for t in ('A', 'B')},
+                   band_separation={b: round(float(kit_model['sep'][b]), 3) for b in BAND_NAMES},
+                   band_weights={b: round(float(kit_model['weights'][b]), 3) for b in BAND_NAMES},
                    separation_std=round(sep, 3),
                    params=dict(other_d=a.other_d, other_min_len=a.other_min_len, yellow_db=a.yellow_db, pink_da=a.pink_da,
                                official_sat=a.official_sat, gk_s=a.gk_s, gk_hue=[a.gk_hue_lo, a.gk_hue_hi], gk_a=a.gk_a,
                                dark_gk_max_sat=a.dark_gk_max_sat, white_jersey_min_frac=a.white_jersey_min_frac,
                                goal_margin_yd=a.goal_margin_yd,
-                               lower_weight=a.lower_weight, team_split_run=a.team_split_run, other_split_run=a.other_split_run),
+                               lower_weight=a.lower_weight, sock_weight=a.sock_weight,
+                               team_split_run=a.team_split_run, team_split_margin=a.team_split_margin,
+                               other_split_run=a.other_split_run),
                    diag=diag, runtime_s=round(el, 2)), open(a.out, 'w'))
     if a.out_tracks:
         T2 = dict(T); T2['name'] = str(T.get('name', '')) + '_v3split'
@@ -562,7 +791,9 @@ def main():
             ts = [[seg_label[t['track_id']] for t in f['tracks']] for f in T2['frames']]
             json.dump(dict(teams=ts), open(a.out_teams_split, 'w'))
     cnt = collections.Counter(track_label.values())
-    print(f"{a.out}: {len(tids)} tracks, labels {dict(cnt)}, other {other_kind}, splits {[(s['track'], s['cuts_at_frames']) for s in splits]}, {el:.2f}s")
+    bw = {b: round(kit_model['weights'][b], 2) for b in BAND_NAMES}
+    bs = {b: round(kit_model['sep'][b], 2) for b in BAND_NAMES}
+    print(f"{a.out}: {len(tids)} tracks, labels {dict(cnt)}, band_sep={bs}, band_w={bw}, other {other_kind}, splits {[(s['track'], s['cuts_at_frames']) for s in splits]}, {el:.2f}s")
 
 if __name__ == '__main__':
     main()

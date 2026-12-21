@@ -2,7 +2,7 @@
 """Offline tracklet split + stitch on top of BoT-SORT output (player tracking).
 
 python src/stitch_tracks.py --inp tracks.json --team_json teams.json --out tracks_stitched.json \
-    [--appearance --video clip.mp4 --reid osnet_weights.pt] [params]
+    [--cluster_stitch] [--appearance --video clip.mp4 --reid osnet_weights.pt] [params]
 
 Steps (video is decoded only for the optional sparse appearance term):
  1. Camera pan: per-frame global shift = median displacement of boxes that keep the same input track id
@@ -10,16 +10,26 @@ Steps (video is decoded only for the optional sparse appearance term):
  2. Team-flip split: per input track, smooth the per-box team label (adaptive_kit.py output) with a rolling
     median over +-(smooth_win//2) observations; split the track wherever the smoothed team changes and both
     the run before and the run after last >= min_run observations (single-frame glitches never split).
- 3. Tracklet team = majority vote of its per-box labels; only same-team tracklets may be stitched.
- 4. Motion stitching: candidate link A->B if B starts after A ends, gap <= max_gap, and the pan-compensated,
-    box-height-normalised distance between A's extrapolated end (damped velocity) and B's start (and the
-    symmetric backward check) is within a gate that grows with the gap up to a cap. Optionally add a sparse
-    appearance distance (mean OSNet embedding of <= n_app frames per tracklet). Links are chosen greedily
-    from lowest cost (equivalent to min-cost matching under the one-successor/one-predecessor constraint),
-    and a link is accepted only if the merged chains are strictly non-overlapping in time.
+ 3. Optional overlap-freeze and scramble-cluster split (--cluster_stitch):
+    - Mark frames where any two tracks overlap with IoU > --overlap_iou (default 0.30) and freeze appearance
+      and velocity updates during those frames so overlapping players never corrupt each other's features.
+    - Merge temporal overlap events into scramble clusters, cleanly split participating tracks at cluster exits
+      without dropping boxes, and solve per-cluster N x N Hungarian assignment using clean pre/post trajectory
+      alignment and boundary embeddings before global stitching.
+ 4. Tracklet team = majority vote of its per-box labels; only same-team tracklets may be stitched.
+ 5. Motion + optional boundary-only sparse appearance stitching: candidate link A->B if B starts after A ends,
+    gap <= max_gap, and the pan-compensated, box-height-normalised distance between A's extrapolated end
+    (damped velocity) and B's start (and the symmetric backward check) is within a gate that grows with the
+    gap up to a cap. With --appearance, extracts sparse OSNet-x0.25 embeddings (--reid_mode part_hf uses
+    turf-masked head/footwear-weighted part pooling; --reid_mode raw uses standard full-crop OSNet).
 """
-import argparse, json, time, collections
+import argparse
+import collections
+import json
+import time
 import numpy as np
+from scipy.optimize import linear_sum_assignment
+from common import iou_matrix
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--inp', required=True, help='track file from track_players.py')
@@ -38,12 +48,26 @@ ap.add_argument('--vel_tau', type=float, default=10.0, help='velocity damping ti
 ap.add_argument('--max_extrap', type=float, default=15.0, help='max frames of velocity extrapolation')
 ap.add_argument('--appearance', action='store_true')
 ap.add_argument('--video', default=None, help='source video, required with --appearance')
-ap.add_argument('--reid', default=None, help='ReID weights (e.g. OSNet), required with --appearance')
-ap.add_argument('--n_app', type=int, default=5)
-ap.add_argument('--w_app', type=float, default=1.0)
-ap.add_argument('--app_max', type=float, default=0.5, help='reject link if cosine distance above this')
+ap.add_argument('--reid', default=None, help='ReID weights (OSNet-x0.25 .pt or .onnx), required with --appearance')
+ap.add_argument('--reid_mode', choices=['part_hf', 'raw'], default='part_hf',
+                help='part_hf: turf-masked head/footwear-weighted OSNet; raw: standard OSNet')
+ap.add_argument('--n_app', type=int, default=5, help='max clean boundary frames per tracklet side')
+ap.add_argument('--w_app', type=float, default=5.0, help='appearance cosine distance weight')
+ap.add_argument('--app_max', type=float, default=0.65, help='reject non-cluster link if cosine distance above this')
+ap.add_argument('--cluster_stitch', action='store_true',
+                help='enable overlap appearance freeze, scramble-cluster splitting, and N x N Hungarian assignment')
+ap.add_argument('--overlap_iou', type=float, default=0.30, help='IoU threshold for overlap freeze and clusters')
+ap.add_argument('--same_team_clusters', action='store_true',
+                help='restrict scramble clusters to same-team overlaps only (default: all overlaps)')
+ap.add_argument('--min_seg', type=int, default=3, help='minimum frames in a post-cluster split segment')
+ap.add_argument('--keep_bonus', type=float, default=0.25,
+                help='continuation prior favouring keeping an intact input track through a cluster')
+ap.add_argument('--w_vel', type=float, default=0.25, help='heading/velocity alignment weight in cluster stitching')
 ap.add_argument('--no_pan', action='store_true')
-ap.add_argument('--gap_split', type=int, default=0, help='also split an input track wherever it has an internal gap of more than this many frames (0 = off)')
+ap.add_argument('--gap_split', type=int, default=0,
+                help='also split an input track wherever it has an internal gap of more than this many frames (0 = off)')
+ap.add_argument('--interp_max_gap', type=int, default=35,
+                help='linearly interpolate internal gaps up to this many frames on stitched tracks (0 disables)')
 ap.add_argument('--base_runtime', type=float, default=None)
 ap.add_argument('--homography', default=None, help='optional camera homography .npz (key G: per-frame 3x3 mapping frame t to frame 0); '
                'replaces translation-only pan compensation with full homography compensation')
@@ -63,17 +87,17 @@ F = T['frames']
 n = len(F)
 
 # ---- attach team labels: the team json is aligned with the track file's per-frame track order
-base_cached = True  # team json is aligned with the track file's per-frame track order
 for i, f in enumerate(F):
     for j, t in enumerate(f['tracks']):
-        t['team_obs'] = TL[i][j] if base_cached else None
+        t['team_obs'] = TL[i][j]
 assert all(len(TL[i]) == len(f['tracks']) for i, f in enumerate(F)), 'team json not aligned with track file'
+
 
 def cen(b):
     return np.array([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0])
 
+
 # ---- 1. camera pan
-t0 = time.perf_counter()
 pan = np.zeros((n, 2))
 for i in range(1, n):
     A = {t['track_id']: cen(t['bbox']) for t in F[i - 1]['tracks']}
@@ -116,8 +140,63 @@ obs = collections.defaultdict(list)  # tid -> list of (frame, bbox, team)
 for i, f in enumerate(F):
     for t in f['tracks']:
         obs[t['track_id']].append((i, t['bbox'], t['team_obs']))
+raw_team = {tid: collections.Counter(x[2] for x in O).most_common(1)[0][0] for tid, O in obs.items()}
 
-# ---- 2. team-flip split
+# ---- optional overlap freeze & scramble-cluster detection
+overlap_any = collections.defaultdict(set)  # frame -> set of track_ids overlapping any other track
+clusters = []
+cut_after = collections.defaultdict(list)
+if a.cluster_stitch:
+    clusters_by_frame = []
+    for i, f in enumerate(F):
+        trs = f['tracks']
+        if len(trs) < 2:
+            continue
+        boxes = [t['bbox'] for t in trs]
+        M = iou_matrix(boxes, boxes)
+        adj = collections.defaultdict(set)
+        for ai in range(len(trs)):
+            for bi in range(ai + 1, len(trs)):
+                if M[ai, bi] > a.overlap_iou:
+                    ta, tb = trs[ai]['track_id'], trs[bi]['track_id']
+                    overlap_any[i].add(ta)
+                    overlap_any[i].add(tb)
+                    if (not a.same_team_clusters) or (raw_team[ta] == raw_team[tb]):
+                        adj[ta].add(tb)
+                        adj[tb].add(ta)
+        seen = set()
+        for u in adj:
+            if u in seen:
+                continue
+            comp = set()
+            q = [u]
+            seen.add(u)
+            while q:
+                cur = q.pop()
+                comp.add(cur)
+                for nxt in adj[cur]:
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        q.append(nxt)
+            if len(comp) >= 2:
+                clusters_by_frame.append((i, comp))
+
+    for fi, comp in clusters_by_frame:
+        merged = None
+        for cl in reversed(clusters):
+            if fi - cl['end'] <= 3 and (cl['tids'] & comp):
+                cl['end'] = max(cl['end'], fi)
+                cl['tids'] |= comp
+                merged = cl
+                break
+        if merged is None:
+            clusters.append(dict(start=fi, end=fi, tids=set(comp)))
+
+    for cl in clusters:
+        for tid in cl['tids']:
+            cut_after[tid].append(cl['end'])
+
+# ---- 2. team-flip split (+ optional cluster-exit split)
 tracklets = []  # dict(obs=[...], src=tid)
 n_splits = 0
 for tid, O in obs.items():
@@ -132,75 +211,138 @@ for tid, O in obs.items():
             n_splits += len(segs) - 1
     else:
         segs = [O]
-    for O in segs:
-      if not a.split or len(O) < 2 * a.min_run:
-          tracklets.append(dict(obs=O, src=tid)); continue
-      # encode team labels as 0/1 relative to the track's first label, so any label names work
-      lab = np.array([0 if x[2] == O[0][2] else 1 for x in O])
-      h = a.smooth_win // 2
-      sm = np.array([int(np.median(lab[max(0, k - h):k + h + 1]) >= 0.5) for k in range(len(lab))])
-      # runs of smoothed labels
-      runs = []
-      for k, v in enumerate(sm):
-          if runs and runs[-1][0] == v:
-              runs[-1][2] = k
-          else:
-              runs.append([v, k, k])
-      cuts = []
-      for r0, r1 in zip(runs, runs[1:]):
-          if (r0[2] - r0[1] + 1) >= a.min_run and (r1[2] - r1[1] + 1) >= a.min_run:
-              cuts.append(r1[1])
-      if not cuts:
-          tracklets.append(dict(obs=O, src=tid)); continue
-      n_splits += len(cuts)
-      bounds = [0] + cuts + [len(O)]
-      for s, e in zip(bounds, bounds[1:]):
-          tracklets.append(dict(obs=O[s:e], src=tid))
+
+    team_segs = []
+    for seg in segs:
+        if not a.split or len(seg) < 2 * a.min_run:
+            team_segs.append(seg)
+            continue
+        lab = np.array([0 if x[2] == seg[0][2] else 1 for x in seg])
+        h = a.smooth_win // 2
+        sm = np.array([int(np.median(lab[max(0, k - h):k + h + 1]) >= 0.5) for k in range(len(lab))])
+        runs = []
+        for k, v in enumerate(sm):
+            if runs and runs[-1][0] == v:
+                runs[-1][2] = k
+            else:
+                runs.append([v, k, k])
+        cuts = []
+        for r0, r1 in zip(runs, runs[1:]):
+            if (r0[2] - r0[1] + 1) >= a.min_run and (r1[2] - r1[1] + 1) >= a.min_run:
+                cuts.append(r1[1])
+        if not cuts:
+            team_segs.append(seg)
+            continue
+        n_splits += len(cuts)
+        bounds = [0] + cuts + [len(seg)]
+        for s, e in zip(bounds, bounds[1:]):
+            team_segs.append(seg[s:e])
+
+    c_frames = sorted(set(cut_after.get(tid, []))) if a.cluster_stitch else []
+    for seg in team_segs:
+        if not c_frames:
+            tracklets.append(dict(obs=seg, src=tid))
+            continue
+        cur = []
+        ci = 0
+        for x in seg:
+            while ci < len(c_frames) and x[0] > c_frames[ci]:
+                if len(cur) >= a.min_seg:
+                    tracklets.append(dict(obs=cur, src=tid))
+                    n_splits += 1
+                    cur = []
+                ci += 1
+            cur.append(x)
+        if cur:
+            if len(cur) < a.min_seg and tracklets and tracklets[-1]['src'] == tid:
+                tracklets[-1]['obs'].extend(cur)
+            else:
+                tracklets.append(dict(obs=cur, src=tid))
 
 for idx, tr in enumerate(tracklets):
-      O = tr['obs']
-      c = collections.Counter(x[2] for x in O)
-      tr['team'] = c.most_common(1)[0][0]
-      tr['start'] = O[0][0]; tr['end'] = O[-1][0]
-      tr['frames'] = set(x[0] for x in O)
-      tr['id'] = idx
+    O = tr['obs']
+    c = collections.Counter(x[2] for x in O)
+    tr['team'] = c.most_common(1)[0][0]
+    tr['start'] = O[0][0]
+    tr['end'] = O[-1][0]
+    tr['frames'] = set(x[0] for x in O)
+    tr['id'] = idx
 
-# ---- optional sparse appearance
+# ---- 3. optional sparse boundary-only appearance (with overlap freeze)
 app_time = 0.0
+n_crops = 0
 if a.appearance:
     ta = time.perf_counter()
-    import cv2, torch
-    from boxmot.reid.core.runtime import ReID
-    torch.set_num_threads(8)
-    model = ReID(weights=a.reid, device='cpu', half=False)
-    need = collections.defaultdict(list)  # frame -> list of (tracklet idx, bbox)
+    import cv2
+    from reid_embedder import FieldHockeyReID
+    embedder = FieldHockeyReID(a.reid, mode=a.reid_mode)
+    need = collections.defaultdict(list)  # frame -> list of (tracklet idx, side, bbox)
     for tr in tracklets:
         O = tr['obs']
-        pick = np.unique(np.linspace(0, len(O) - 1, min(a.n_app, len(O))).round().astype(int))
-        for k in pick:
-            need[O[k][0]].append((tr['id'], O[k][1]))
-    embs = collections.defaultdict(list)
-    cap = cv2.VideoCapture(a.video); i = 0
+        if a.cluster_stitch:
+            clean = [x for x in O if tr['src'] not in overlap_any.get(x[0], ())]
+            if not clean:
+                clean = O
+            s_pool = clean[:min(len(clean), a.n_app * 3)]
+            s_idx = np.unique(np.linspace(0, len(s_pool) - 1, min(a.n_app, len(s_pool))).round().astype(int))
+            for k in s_idx:
+                need[s_pool[k][0]].append((tr['id'], 's', s_pool[k][1]))
+            e_pool = clean[max(0, len(clean) - a.n_app * 3):]
+            e_idx = np.unique(np.linspace(0, len(e_pool) - 1, min(a.n_app, len(e_pool))).round().astype(int))
+            for k in e_idx:
+                need[e_pool[k][0]].append((tr['id'], 'e', e_pool[k][1]))
+        else:
+            pick = np.unique(np.linspace(0, len(O) - 1, min(a.n_app, len(O))).round().astype(int))
+            for k in pick:
+                need[O[k][0]].append((tr['id'], 'b', O[k][1]))
+
+    crops_list = []
+    crop_meta = []
+    cap = cv2.VideoCapture(a.video)
+    i = 0
     while True:
-        ok, f = cap.read()
+        ok, frame = cap.read()
         if not ok:
             break
         if i in need:
-            boxes = np.array([b for _, b in need[i]], dtype=np.float32)
-            E = np.asarray(model(f, boxes=boxes), dtype=np.float32)
-            E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
-            for (tid_, _), e in zip(need[i], E):
-                embs[tid_].append(e)
+            H, W = frame.shape[:2]
+            for tid_, side, b in need[i]:
+                x1, y1, x2, y2 = [int(round(v)) for v in b]
+                x1, y1 = max(0, x1), max(0, y1)
+                x2, y2 = min(W, max(x1 + 2, x2)), min(H, max(y1 + 2, y2))
+                crops_list.append(frame[y1:y2, x1:x2])
+                crop_meta.append((tid_, side))
         i += 1
     cap.release()
+    n_crops = len(crops_list)
+    E_all = embedder.embed_crops(crops_list)
+    embs_s = collections.defaultdict(list)
+    embs_e = collections.defaultdict(list)
+    for (tid_, side), e in zip(crop_meta, E_all):
+        if side == 's':
+            embs_s[tid_].append(e)
+        elif side == 'e':
+            embs_e[tid_].append(e)
+        else:
+            embs_s[tid_].append(e)
+            embs_e[tid_].append(e)
     for tr in tracklets:
-        e = np.mean(embs[tr['id']], axis=0); tr['emb'] = e / (np.linalg.norm(e) + 1e-9)
+        es = np.mean(embs_s[tr['id']], axis=0)
+        ee = np.mean(embs_e[tr['id']], axis=0)
+        tr['emb_s'] = es / (np.linalg.norm(es) + 1e-9)
+        tr['emb_e'] = ee / (np.linalg.norm(ee) + 1e-9)
     app_time = time.perf_counter() - ta
 
-# ---- 4. motion stitching
+
+# ---- 4. motion + cluster Hungarian + global stitching
 def end_state(tr, tail=True):
     O = tr['obs']
-    W = O[-a.vel_win:] if tail else O[:a.vel_win]
+    if a.cluster_stitch:
+        clean = [x for x in O if tr['src'] not in overlap_any.get(x[0], ())]
+        src_O = clean if len(clean) >= 3 else O
+    else:
+        src_O = O
+    W = src_O[-a.vel_win:] if tail else src_O[:a.vel_win]
     pts = np.array([map_pt(x[0], cen(x[1])) for x in W])
     hs = np.array([map_h(x[0], x[1]) for x in W])
     ts = np.array([x[0] for x in W], float)
@@ -211,14 +353,18 @@ def end_state(tr, tail=True):
     k = -1 if tail else 0
     return pts[k], v, float(np.median(hs)), int(ts[k])
 
-def link_cost(A, B):
+
+def link_cost(A, B, in_cluster=False):
     gap = B['start'] - A['end']
     if gap <= 0 or gap > a.max_gap + 1 or A['team'] != B['team']:
         return None
+    same_src = a.cluster_stitch and (A['src'] == B['src']) and (gap <= 2)
     pa, va, ha, ta_ = end_state(A, True)
     pb, vb, hb, tb_ = end_state(B, False)
     h = 0.5 * (ha + hb)
     dt = tb_ - ta_
+    if dt <= 0:
+        return 0.0 if same_src else None
     ex = min(dt, a.max_extrap)
     damp = np.exp(-max(0.0, dt - 1) / a.vel_tau)
     pred_a = pa + va * ex * damp
@@ -227,19 +373,77 @@ def link_cost(A, B):
     d2 = np.linalg.norm(pred_b - pa) / h
     d = 0.5 * (d1 + d2)
     gate = min(a.gate_max, a.gate0 + a.gate_rate * dt)
-    # scale gate by gap in 'motion time': for very short gaps keep tight gate
-    if d > gate:
+    if (not same_src) and d > gate:
         return None
     hr = max(ha, hb) / max(1e-6, min(ha, hb))
-    if hr > 1.6:
+    if (not same_src) and hr > 1.6:
         return None
-    cost = d / gate
+    cost = min(d / gate, 2.0) if a.cluster_stitch else (d / gate)
+    if a.cluster_stitch and a.w_vel > 0:
+        na, nb = np.linalg.norm(va), np.linalg.norm(vb)
+        if na > 0.3 and nb > 0.3:
+            vcos = float((va @ vb) / (na * nb))
+            cost += a.w_vel * (1.0 - vcos) * 0.5
     if a.appearance:
-        ad = 1.0 - float(A['emb'] @ B['emb'])
-        if ad > a.app_max:
+        ad = 1.0 - float(A['emb_e'] @ B['emb_s'])
+        if (not same_src) and (not in_cluster) and ad > a.app_max:
             return None
         cost += a.w_app * ad
+    if same_src:
+        cost -= a.keep_bonus
     return cost
+
+
+# union-find over chains
+parent = list(range(len(tracklets)))
+
+
+def find(x):
+    while parent[x] != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
+chain_frames = {tr['id']: set(tr['frames']) for tr in tracklets}
+succ = {}
+pred = {}
+n_links = 0
+n_cluster_links = 0
+
+if a.cluster_stitch:
+    for cl in clusters:
+        t_s, t_e = cl['start'], cl['end']
+        ins = [tr for tr in tracklets
+               if tr['src'] in cl['tids'] and (t_s - 3) <= tr['end'] <= (t_e + 2) and tr['id'] not in succ]
+        outs = [tr for tr in tracklets
+                if tr['src'] in cl['tids'] and (t_e - 2) <= tr['start'] <= (t_e + 8) and tr['id'] not in pred]
+        for tm in set(tr['team'] for tr in ins):
+            A_list = [tr for tr in ins if tr['team'] == tm]
+            B_list = [tr for tr in outs if tr['team'] == tm]
+            if not A_list or not B_list:
+                continue
+            BIG = 1e6
+            C = np.full((len(A_list), len(B_list)), BIG, dtype=np.float64)
+            for i_a, A in enumerate(A_list):
+                for j_b, B in enumerate(B_list):
+                    if A['id'] == B['id']:
+                        continue
+                    c = link_cost(A, B, in_cluster=True)
+                    if c is not None:
+                        C[i_a, j_b] = c
+            ri, ci = linear_sum_assignment(C)
+            for r, c_idx in zip(ri, ci):
+                if C[r, c_idx] < BIG * 0.5:
+                    ia, ib = A_list[r]['id'], B_list[c_idx]['id']
+                    ra, rb = find(ia), find(ib)
+                    if ra != rb and not (chain_frames[ra] & chain_frames[rb]):
+                        parent[rb] = ra
+                        chain_frames[ra] |= chain_frames[rb]
+                        succ[ia] = ib
+                        pred[ib] = ia
+                        n_cluster_links += 1
+                        n_links += 1
 
 cands = []
 by_team = collections.defaultdict(list)
@@ -248,21 +452,16 @@ for tr in tracklets:
 for team_, L in by_team.items():
     L.sort(key=lambda t: t['end'])
     for A in L:
+        if A['id'] in succ:
+            continue
         for B in L:
-            c = link_cost(A, B)
+            if B['id'] in pred:
+                continue
+            c = link_cost(A, B, in_cluster=False)
             if c is not None:
                 cands.append((c, A['id'], B['id']))
 cands.sort()
 
-# union-find over chains
-parent = list(range(len(tracklets)))
-def find(x):
-    while parent[x] != x:
-        parent[x] = parent[parent[x]]; x = parent[x]
-    return x
-chain_frames = {tr['id']: set(tr['frames']) for tr in tracklets}
-succ = {}; pred = {}
-n_links = 0
 for c, ia, ib in cands:
     if ia in succ or ib in pred:
         continue
@@ -273,7 +472,8 @@ for c, ia, ib in cands:
         continue
     parent[rb] = ra
     chain_frames[ra] |= chain_frames[rb]
-    succ[ia] = ib; pred[ib] = ia
+    succ[ia] = ib
+    pred[ib] = ia
     n_links += 1
 
 new_id = {}
@@ -284,17 +484,48 @@ for tr in tracklets:
     tr['new'] = new_id[r]
 
 out_frames = [dict(win_frame=f['win_frame'], tracks=[]) for f in F]
+by_out_id = collections.defaultdict(list)
 for tr in tracklets:
     for i, b, tm in tr['obs']:
-        src = [t for t in F[i]['tracks'] if t['bbox'] == b and t['track_id'] == tr['src']][0]
-        out_frames[i]['tracks'].append(dict(track_id=tr['new'], conf=src['conf'], bbox=b, team=tr['team']))
+        src_t = [t for t in F[i]['tracks'] if t['bbox'] == b and t['track_id'] == tr['src']][0]
+        row = dict(track_id=tr['new'], conf=src_t['conf'], bbox=b, team=tr['team'])
+        out_frames[i]['tracks'].append(row)
+        by_out_id[tr['new']].append((i, row))
+
+n_interpolated = 0
+if a.interp_max_gap > 0:
+    for oid, items in by_out_id.items():
+        items.sort(key=lambda x: x[0])
+        for (i1, r1), (i2, r2) in zip(items, items[1:]):
+            gap = i2 - i1 - 1
+            if gap <= 0 or gap > a.interp_max_gap:
+                continue
+            b1, b2 = r1['bbox'], r2['bbox']
+            px1, py1 = float(cum[i1, 0]), float(cum[i1, 1])
+            px2, py2 = float(cum[i2, 0]), float(cum[i2, 1])
+            s1 = [b1[0] - px1, b1[1] - py1, b1[2] - px1, b1[3] - py1]
+            s2 = [b2[0] - px2, b2[1] - py2, b2[2] - px2, b2[3] - py2]
+            c_int = round(float(min(r1['conf'], r2['conf'])), 3)
+            for k in range(i1 + 1, i2):
+                t = (k - i1) / (i2 - i1)
+                pxk, pyk = float(cum[k, 0]), float(cum[k, 1])
+                bk = [
+                    round(s1[0] + t * (s2[0] - s1[0]) + pxk, 1),
+                    round(s1[1] + t * (s2[1] - s1[1]) + pyk, 1),
+                    round(s1[2] + t * (s2[2] - s1[2]) + pxk, 1),
+                    round(s1[3] + t * (s2[3] - s1[3]) + pyk, 1),
+                ]
+                out_frames[k]['tracks'].append(dict(track_id=oid, conf=c_int, bbox=bk, team=r1['team'], interpolated=True))
+                n_interpolated += 1
 
 el = time.perf_counter() - t_all
 base_rt = a.base_runtime if a.base_runtime is not None else T.get('runtime_s', 0)
 json.dump(dict(name=a.name or a.out, runtime_s=round(base_rt + el, 2), stitch_runtime_s=round(el, 2),
                appearance_runtime_s=round(app_time, 2), base_runtime_s=base_rt, n_frames=n,
                params={k: v for k, v in vars(a).items()},
-               n_input_ids=len(obs), n_tracklets=len(tracklets), n_splits=n_splits, n_links=n_links,
-               n_output_ids=len(new_id), frames=out_frames), open(a.out, 'w'))
-print(f"{a.out}: input ids {len(obs)} -> tracklets {len(tracklets)} (splits {n_splits}) -> output ids {len(new_id)} "
-      f"(links {n_links}); stitch {el:.2f}s (appearance {app_time:.2f}s)")
+               n_input_ids=len(obs), n_tracklets=len(tracklets), n_splits=n_splits,
+               n_clusters=len(clusters), n_cluster_links=n_cluster_links, n_crops=n_crops,
+               n_links=n_links, n_output_ids=len(new_id), n_interpolated=n_interpolated, frames=out_frames), open(a.out, 'w'))
+print(f"{a.out}: input ids {len(obs)} -> tracklets {len(tracklets)} (splits {n_splits}, clusters {len(clusters)}) "
+      f"-> output ids {len(new_id)} (links {n_links}, cluster_links {n_cluster_links}, interp {n_interpolated}); "
+      f"stitch {el:.2f}s (appearance {app_time:.2f}s, crops {n_crops})")

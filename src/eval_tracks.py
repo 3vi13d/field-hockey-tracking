@@ -53,32 +53,56 @@ def match_frame(gtb, trk, thr):
     return out
 
 
-def evaluate(track_file, gt_path, thr=0.5, keep_conf=0.0, first=60, step=6, n_labels=150):
+def evaluate(track_file, gt_path, thr=0.5, keep_conf=0.0, first=60, step=6, n_labels=150,
+             k_lo=0, k_hi=None, blink_max_gap=5, dropout_iou=0.1):
     gt, team, num = load_gt(gt_path)
     T, LF = label_frames(track_file, first, step, n_labels)
+    k_end = n_labels if k_hi is None else min(n_labels, k_hi)
     players = sorted(team)
-    seq = {p: [] for p in players}  # (k, tid or None)
-    for k in range(n_labels):
+    seq = {p: [] for p in players}  # (k, tid or None, best_iou)
+    for k in range(k_lo, k_end):
         trk = [t for t in LF[k] if t.get('conf', 1.0) >= keep_conf]
-        m = match_frame(gt.get(k, {}), trk, thr)
-        for p in gt.get(k, {}):
-            seq[p].append((k, m[p][0] if p in m else None))
+        gtb = gt.get(k, {})
+        m = match_frame(gtb, trk, thr)
+        tboxes = [t['bbox'] for t in trk]
+        for p, box in gtb.items():
+            if p in m:
+                seq[p].append((k, m[p][0], m[p][1]))
+            else:
+                biou = float(np.max(iou_matrix([box], tboxes)[0])) if tboxes else 0.0
+                seq[p].append((k, None, biou))
     per = {}
     tid_players = collections.defaultdict(set)
     for p in players:
         s = seq[p]
-        matched = [(k, t) for k, t in s if t is not None]
+        matched = [(k, t) for k, t, _ in s if t is not None]
         sw, events = 0, []
         for (k0, a), (k1, b) in zip(matched, matched[1:]):
             if a != b:
                 sw += 1
                 events.append(dict(k=k1, prev_k=k0, frm=a, to=b, gap=k1 - k0 - 1))
+        blinks = single_blinks = dropouts = dropout_blinks = 0
+        for idx, (k, tid, biou) in enumerate(s):
+            if tid is not None:
+                continue
+            prev_k = next((s[j][0] for j in range(idx - 1, -1, -1) if s[j][1] is not None), None)
+            next_k = next((s[j][0] for j in range(idx + 1, len(s)) if s[j][1] is not None), None)
+            is_short = prev_k is not None and next_k is not None and (next_k - prev_k - 1) <= blink_max_gap
+            if is_short:
+                blinks += 1
+                if next_k - prev_k - 1 == 1:
+                    single_blinks += 1
+            if biou < dropout_iou:
+                dropouts += 1
+                if is_short:
+                    dropout_blinks += 1
         cnt = collections.Counter(t for _, t in matched)
         dom, domn = (cnt.most_common(1)[0] if cnt else (None, 0))
         for t in cnt:
             tid_players[t].add(p)
         per[p] = dict(team=team[p], shirt=num[p], gt_boxes=len(s), matched=len(matched),
-                      unmatched_k=[k for k, t in s if t is None], id_switches=sw, switch_events=events,
+                      unmatched_k=[k for k, t, _ in s if t is None], id_switches=sw, switch_events=events,
+                      blinks=blinks, single_frame_blinks=single_blinks, dropouts=dropouts, dropout_blinks=dropout_blinks,
                       n_ids=len(cnt), dominant_id=dom, dominant_cov=round(100.0 * domn / max(1, len(s)), 1),
                       id_counts={str(a): b for a, b in cnt.most_common()})
     coll = []
@@ -92,6 +116,10 @@ def evaluate(track_file, gt_path, thr=0.5, keep_conf=0.0, first=60, step=6, n_la
     return dict(name=T.get('name', track_file), file=track_file, iou_thr=thr, keep_conf=keep_conf,
                 gt_boxes=tg, matched=tm, matched_pct=round(100.0 * tm / max(1, tg), 1),
                 id_switches=sum(v['id_switches'] for v in per.values()),
+                blinks=sum(v['blinks'] for v in per.values()),
+                single_frame_blinks=sum(v['single_frame_blinks'] for v in per.values()),
+                dropouts=sum(v['dropouts'] for v in per.values()),
+                dropout_blinks=sum(v['dropout_blinks'] for v in per.values()),
                 dominant_cov=round(sum(v['dominant_cov'] * v['gt_boxes'] for v in per.values()) / max(1, tg), 1),
                 dominant_cov_mean_players=round(float(np.mean([v['dominant_cov'] for v in per.values()])), 1),
                 collisions_cross_team=sum(c['kind'] == 'cross-team' for c in coll),
@@ -109,13 +137,15 @@ if __name__ == '__main__':
     ap.add_argument('--n_labels', type=int, default=150)
     ap.add_argument('--thr', type=float, default=0.5)
     ap.add_argument('--keep_conf', type=float, default=0.0)
+    ap.add_argument('--k_lo', type=int, default=0)
+    ap.add_argument('--k_hi', type=int, default=None)
     ap.add_argument('--json', default=None, help='write full results to this JSON file')
     a = ap.parse_args()
     out = []
     for f in a.tracks:
-        r = evaluate(f, a.gt, a.thr, a.keep_conf, a.first, a.step, a.n_labels)
+        r = evaluate(f, a.gt, a.thr, a.keep_conf, a.first, a.step, a.n_labels, k_lo=a.k_lo, k_hi=a.k_hi)
         out.append(r)
-        print(f"{r['name']}: matched {r['matched']}/{r['gt_boxes']}  swaps {r['id_switches']}  dom {r['dominant_cov']}%  "
+        print(f"{r['name']}: matched {r['matched']}/{r['gt_boxes']}  swaps {r['id_switches']}  blinks {r['blinks']} (dropouts {r['dropouts']})  dom {r['dominant_cov']}%  "
               f"collisions cross {r['collisions_cross_team']} same {r['collisions_same_team']}  runtime {r['runtime_s']}s")
         for p, v in r['per_player'].items():
             print(f"   {p} {v['team']} #{v['shirt']}: matched {v['matched']}/{v['gt_boxes']} swaps {v['id_switches']} "

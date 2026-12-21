@@ -318,10 +318,74 @@ def apply_exclude_polygons(track, polygons):
     return out, sorted(removed)
 
 
+def corroborate_isolated_anchors(track, candidates, frames=None, low_conf=0.17, high_conf=0.25,
+                                 relock_max_gap=4, homography=None, fps=29.97,
+                                 max_pitch_speed=40.0, max_pitch_dist=1.8,
+                                 max_px_speed=55.0, max_px_dist=50.0, polygons=None):
+    """Rescue isolated high-conf anchors when a tightly-gated low-conf neighbor corroborates them."""
+    frames = sorted(track) if frames is None else sorted(frames)
+    step = _infer_step(frames)
+    eff_gap = max(relock_max_gap, 2 * step)
+    out = dict(track)
+    rescued = []
+    polygons = polygons or []
+    det_f = [f for f in frames if track.get(f) is not None]
+    if not det_f or not candidates:
+        return out, rescued
+
+    def pair_ok(f1, p1, f2, p2, tight=False):
+        df = max(abs(f2 - f1), 1)
+        if homography is not None:
+            spd = homography.pitch_speed_yd_s(f1, p1, f2, p2, fps=fps)
+            d_yd = homography.pitch_distance_yd(f1, p1, f2, p2)
+            if spd is not None and d_yd is not None:
+                if tight:
+                    return spd <= max_pitch_speed and d_yd <= max_pitch_dist
+                return spd <= max_pitch_speed * 1.35
+        dpx = float(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+        if tight:
+            return (dpx / df <= max_px_speed) and (dpx <= max_px_dist)
+        return dpx / df <= max_px_speed * 1.5
+
+    for idx, f in enumerate(det_f):
+        p = track[f]
+        has_hi = False
+        for j in (idx - 1, idx + 1):
+            if 0 <= j < len(det_f) and abs(det_f[j] - f) <= eff_gap:
+                if pair_ok(f, p, det_f[j], track[det_f[j]], tight=False):
+                    has_hi = True
+                    break
+        if has_hi:
+            continue
+        best = None
+        for f2 in range(f - eff_gap, f + eff_gap + 1):
+            if f2 == f or f2 not in out or out[f2] is not None:
+                continue
+            for x, y, cn in candidates.get(f2, []):
+                if not (low_conf <= cn < high_conf):
+                    continue
+                if polygons and any(_point_in_poly(x, y, poly) for poly in polygons):
+                    continue
+                cand = (float(x), float(y), float(cn))
+                if pair_ok(f, p, f2, cand, tight=True):
+                    if best is None or cn > best[1][2]:
+                        best = (f2, cand)
+        if best is not None:
+            out[best[0]] = best[1]
+            rescued.append(best[0])
+    return out, sorted(set(rescued))
+
+
 def accept_low_conf_candidates(locked, candidates, frames=None, low_conf=0.12, high_conf=0.25,
                                interior_max_gap=15, interior_gate=30.0,
-                               ext_steps=1, ext_gate=25.0, max_speed=85.0, polygons=None):
-    """Accept low-confidence ball candidates only when tightly consistent with a locked track."""
+                               ext_steps=1, ext_gate=25.0, max_speed=85.0, polygons=None,
+                               homography=None, fps=29.97, interior_gate_yd=1.0,
+                               ext_gate_yd=1.0, max_pitch_speed=50.0, ext_min_hits=1):
+    """Accept low-confidence ball candidates only when tightly consistent with a locked track.
+
+    When homography is provided, interior interpolation and outward constant-velocity
+    extension operate in pitch yards to remain robust across camera pans and zooms.
+    """
     frames = sorted(locked) if frames is None else sorted(frames)
     step = _infer_step(frames)
     out = dict(locked)
@@ -338,64 +402,155 @@ def accept_low_conf_candidates(locked, candidates, frames=None, low_conf=0.12, h
             out_c.append((float(x), float(y), float(cn)))
         return out_c
 
+    def pick_best(f, pt, gate_px, gate_yd, ref_f=None, ref_p=None):
+        cs = valid_cands(f)
+        if not cs:
+            return None
+        best = None
+        for x, y, cn in cs:
+            if homography is not None and gate_yd is not None:
+                d_yd = homography.pitch_distance_yd(f, pt, f, (x, y))
+                if d_yd is not None:
+                    if d_yd > gate_yd:
+                        continue
+                    if ref_f is not None and ref_p is not None:
+                        spd = homography.pitch_speed_yd_s(ref_f, ref_p, f, (x, y), fps=fps)
+                        if spd is not None and spd > max_pitch_speed:
+                            continue
+                    if best is None or d_yd < best[0]:
+                        best = (d_yd, (x, y, cn))
+                    continue
+            dpx = float(np.hypot(x - pt[0], y - pt[1]))
+            if dpx > gate_px:
+                continue
+            if ref_f is not None and ref_p is not None:
+                if float(np.hypot(x - ref_p[0], y - ref_p[1])) / max(abs(f - ref_f), 1) > max_speed:
+                    continue
+            if best is None or dpx < best[0]:
+                best = (dpx, (x, y, cn))
+        return best[1] if best is not None else None
+
     det = [f for f in frames if out.get(f) is not None]
     for a, b in zip(det, det[1:]):
         gap = (b - a) // step - 1
         if gap <= 0 or gap > interior_max_gap:
             continue
         pa, pb = out[a], out[b]
-        if float(np.hypot(pb[0] - pa[0], pb[1] - pa[1])) / max(b - a, 1) > max_speed:
+        spd_yd = homography.pitch_speed_yd_s(a, pa, b, pb, fps=fps) if homography is not None else None
+        if spd_yd is not None:
+            if spd_yd > max_pitch_speed:
+                continue
+        elif float(np.hypot(pb[0] - pa[0], pb[1] - pa[1])) / max(b - a, 1) > max_speed:
             continue
         for f in range(a + step, b, step):
-            cs = valid_cands(f)
-            if not cs:
-                continue
-            t = (f - a) / (b - a)
-            px = pa[0] + t * (pb[0] - pa[0])
-            py = pa[1] + t * (pb[1] - pa[1])
-            best = min(
-                ((float(np.hypot(x - px, y - py)), (x, y, cn)) for x, y, cn in cs if np.hypot(x - px, y - py) <= interior_gate),
-                default=None,
-                key=lambda z: z[0],
-            )
-            if best is not None:
-                out[f] = best[1]
+            pt = homography.interpolate_point(a, pa, b, pb, f) if homography is not None else None
+            if pt is None:
+                t = (f - a) / (b - a)
+                pt = (pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1]))
+            cand = pick_best(f, pt, interior_gate, interior_gate_yd)
+            if cand is not None:
+                out[f] = cand
                 added.append(f)
 
-    for direction in (1, -1):
-        for _ in range(ext_steps):
-            step_added = False
+    if ext_steps > 0:
+        if ext_min_hits <= 1 and homography is None:
+            # Exact legacy single-step pixel extension path
+            for direction in (1, -1):
+                for _ in range(ext_steps):
+                    step_added = False
+                    det = [f for f in frames if out.get(f) is not None]
+                    for idx, f0 in enumerate(det):
+                        fn = f0 + direction * step
+                        if fn not in out or out[fn] is not None:
+                            continue
+                        p0 = out[f0]
+                        vx = vy = 0.0
+                        prev_idx = idx - direction
+                        if 0 <= prev_idx < len(det):
+                            fp = det[prev_idx]
+                            df = f0 - fp
+                            if 0 < abs(df) <= 2 * step:
+                                pp = out[fp]
+                                vx = (p0[0] - pp[0]) / df
+                                vy = (p0[1] - pp[1]) / df
+                                if float(np.hypot(vx, vy)) > max_speed:
+                                    vx = vy = 0.0
+                        px = p0[0] + vx * (direction * step)
+                        py = p0[1] + vy * (direction * step)
+                        cand = pick_best(fn, (px, py), ext_gate, None)
+                        if cand is not None:
+                            out[fn] = cand
+                            added.append(fn)
+                            step_added = True
+                    if not step_added:
+                        break
+        else:
+            # Pitch-space alpha-beta constant-velocity extension with min-hits confirmation
             det = [f for f in frames if out.get(f) is not None]
-            for idx, f0 in enumerate(det):
-                fn = f0 + direction * step
-                if fn not in out or out[fn] is not None:
-                    continue
-                p0 = out[f0]
-                vx = vy = 0.0
-                prev_idx = idx - direction
-                if 0 <= prev_idx < len(det):
-                    fp = det[prev_idx]
-                    df = f0 - fp
-                    if 0 < abs(df) <= 2 * step:
-                        pp = out[fp]
-                        vx = (p0[0] - pp[0]) / df
-                        vy = (p0[1] - pp[1]) / df
-                        if float(np.hypot(vx, vy)) > max_speed:
-                            vx = vy = 0.0
-                px = p0[0] + vx * (direction * step)
-                py = p0[1] + vy * (direction * step)
-                cs = valid_cands(fn)
-                best = min(
-                    ((float(np.hypot(x - px, y - py)), (x, y, cn)) for x, y, cn in cs if np.hypot(x - px, y - py) <= ext_gate),
-                    default=None,
-                    key=lambda z: z[0],
-                )
-                if best is not None:
-                    out[fn] = best[1]
-                    added.append(fn)
-                    step_added = True
-            if not step_added:
-                break
+            for direction in (1, -1):
+                for idx, anchor_f in enumerate(det):
+                    if direction == 1 and idx + 1 < len(det) and det[idx + 1] - anchor_f <= step:
+                        continue
+                    if direction == -1 and idx > 0 and anchor_f - det[idx - 1] <= step:
+                        continue
+                    vx = vy = 0.0
+                    use_p = False
+                    prev_idx = idx - direction
+                    if 0 <= prev_idx < len(det):
+                        fp = det[prev_idx]
+                        df = anchor_f - fp
+                        if 0 < abs(df) <= 4 * step:
+                            pp, p0 = out[fp], out[anchor_f]
+                            if homography is not None:
+                                w0 = homography.img_to_pitch(fp, pp[0], pp[1])
+                                w1 = homography.img_to_pitch(anchor_f, p0[0], p0[1])
+                                if w0 is not None and w1 is not None:
+                                    vx = (w1[0] - w0[0]) / df
+                                    vy = (w1[1] - w0[1]) / df
+                                    if float(np.hypot(vx, vy)) * fps <= max_pitch_speed:
+                                        use_p = True
+                                    else:
+                                        vx = vy = 0.0
+                            if not use_p:
+                                vx = (p0[0] - pp[0]) / df
+                                vy = (p0[1] - pp[1]) / df
+                                if float(np.hypot(vx, vy)) > max_speed:
+                                    vx = vy = 0.0
+                    last_f, last_p = anchor_f, out[anchor_f]
+                    pending = {}
+                    bridged = False
+                    for s in range(1, ext_steps + 1):
+                        cf = anchor_f + direction * s * step
+                        if cf not in out:
+                            break
+                        if out[cf] is not None:
+                            bridged = True
+                            break
+                        df = cf - last_f
+                        damp = 0.88 ** abs(df)
+                        pt = None
+                        if use_p and homography is not None:
+                            w0 = homography.img_to_pitch(last_f, last_p[0], last_p[1])
+                            if w0 is not None:
+                                pt = homography.pitch_to_img(cf, w0[0] + vx * df * damp, w0[1] + vy * df * damp)
+                        if pt is None:
+                            pt = (last_p[0] + vx * df * damp, last_p[1] + vy * df * damp)
+                        cand = pick_best(cf, pt, ext_gate, ext_gate_yd, ref_f=last_f, ref_p=last_p)
+                        if cand is None:
+                            break
+                        if homography is not None:
+                            w0 = homography.img_to_pitch(last_f, last_p[0], last_p[1])
+                            w1 = homography.img_to_pitch(cf, cand[0], cand[1])
+                            if w0 is not None and w1 is not None:
+                                vx = 0.5 * vx + 0.5 * (w1[0] - w0[0]) / df
+                                vy = 0.5 * vy + 0.5 * (w1[1] - w0[1]) / df
+                                use_p = True
+                        last_f, last_p = cf, cand
+                        pending[cf] = cand
+                    if len(pending) >= ext_min_hits or (bridged and len(pending) >= 1):
+                        for pf, pv in pending.items():
+                            out[pf] = pv
+                            added.append(pf)
 
     return out, sorted(set(added))
 
@@ -407,11 +562,26 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
                       low_conf=0.12, high_conf=0.25, low_conf_max_gap=15, low_conf_gate=30.0,
                       low_conf_ext_steps=1, low_conf_ext_gate=25.0, frames=None,
                       homography=None, fps=29.97, max_pitch_speed=55.0,
-                      relock_pitch_dist=8.0, spike_dev_yd=5.0, interp_max_pitch_speed=35.0):
+                      relock_pitch_dist=8.0, spike_dev_yd=5.0, interp_max_pitch_speed=35.0,
+                      low_conf_gate_yd=1.0, low_conf_ext_min_hits=1,
+                      corroborate_singletons=False):
     """Run optional polygon exclusion, physics filter, optional low-conf recovery, and short-gap interpolation."""
     frames = sorted(track) if frames is None else sorted(frames)
     step = _infer_step(frames)
     t0_track, rem_poly = apply_exclude_polygons(track, exclude_polygons)
+    if corroborate_singletons and low_conf_candidates:
+        t0_track, _ = corroborate_isolated_anchors(
+            t0_track,
+            low_conf_candidates,
+            frames=frames,
+            low_conf=low_conf,
+            high_conf=high_conf,
+            relock_max_gap=relock_max_gap,
+            homography=homography,
+            fps=fps,
+            max_pitch_speed=min(max_pitch_speed, 40.0),
+            polygons=exclude_polygons,
+        )
     t1, rem_speed = filter_speed_and_relock(
         t0_track,
         max_speed=max_speed,
@@ -451,6 +621,12 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
             ext_gate=low_conf_ext_gate,
             max_speed=max_speed,
             polygons=exclude_polygons,
+            homography=homography,
+            fps=fps,
+            interior_gate_yd=low_conf_gate_yd,
+            ext_gate_yd=low_conf_gate_yd,
+            max_pitch_speed=max_pitch_speed,
+            ext_min_hits=low_conf_ext_min_hits,
         )
         t2, rem_spike2 = reject_bounce_spikes(
             t2,
@@ -516,6 +692,10 @@ def main():
     ap.add_argument('--low_conf_cands', default=None, help='optional JSON {"frames": [{"frame": i, "cands": [[x,y,conf], ...]}]}')
     ap.add_argument('--low_conf', type=float, default=0.12, help='min confidence for trajectory-gated low-conf recovery')
     ap.add_argument('--low_conf_gate', type=float, default=30.0, help='spatial gate (px) for interior low-conf recovery')
+    ap.add_argument('--low_conf_gate_yd', type=float, default=1.0, help='spatial gate (yd) for homography-aware low-conf recovery')
+    ap.add_argument('--low_conf_ext_steps', type=int, default=1, help='outward extension steps for low-conf recovery')
+    ap.add_argument('--low_conf_ext_min_hits', type=int, default=1, help='min hits required to commit outward low-conf extension')
+    ap.add_argument('--corroborate_singletons', action='store_true', help='corroborate isolated high-conf anchors with tight low-conf neighbors')
     a = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -540,6 +720,10 @@ def main():
         low_conf_candidates=low_cands,
         low_conf=a.low_conf,
         low_conf_gate=a.low_conf_gate,
+        low_conf_gate_yd=a.low_conf_gate_yd,
+        low_conf_ext_steps=a.low_conf_ext_steps,
+        low_conf_ext_min_hits=a.low_conf_ext_min_hits,
+        corroborate_singletons=a.corroborate_singletons,
         max_speed=a.max_speed,
         bounce_lookahead=a.bounce_lookahead,
         max_spike_len=a.max_spike_len,

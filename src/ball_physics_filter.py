@@ -5,35 +5,21 @@ Removes physically impossible single-frame and multi-frame false-positive telepo
 per-frame ball track while preserving fast drives and home-ground recall, then optionally
 interpolates short gaps between clean detections.
 
-Rules:
-  1. Max physical speed gate with trajectory-continuity lookahead:
-     Walking forward from the last confirmed ball position (last_f, last_p), a detection whose
-     implied speed exceeds max_speed (px/frame) is physically impossible. Before allowing a
-     re-lock to a distant location, we check whether the original trajectory resumes within
-     bounce_lookahead frames (if so, the distant excursion is a bounce-back false-positive
-     cluster and is dropped cleanly).
-  2. Multi-frame re-lock confirmation after a jump or long occlusion gap:
-     To re-lock onto a distant new location (either after an impossible jump with no return
-     to the old trajectory, or after a gap > gap_relock frames with displacement > relock_dist),
-     require at least relock_min_frames spatially consistent detections (moving <= max_speed
-     px/frame) within relock_max_gap frames, unless the detection sits at the very end of the
-     sequence where no follow-up frame exists.
-  3. Bounce-back spike rejection (post-pass):
-     Any remaining 1..max_spike_len outlier run that deviates by > spike_dev px from the straight
-     line between clean neighbours a and b (within spike_win frames and anchor speed <= max_speed)
-     is dropped.
-  4. Optional short-gap linear interpolation (--interp_max_gap > 0):
-     Fills missing gaps of length <= interp_max_gap when the implied speed between clean bounding
-     detections is <= interp_max_speed px/frame and both anchors meet --interp_min_conf.
+When per-frame pitch homography (--homography pitch_H.npz) is provided, speed gates,
+re-lock distances, bounce-spike deviations, and short-gap interpolation operate in pitch
+yards/sec and pitch coordinates so camera pans and zooms do not reject real ball motion.
+Falls back cleanly to screen-pixel coordinates whenever homography is absent or invalid.
 
 CLI usage:
   python src/ball_physics_filter.py --inp ball_filtered.json --out ball_physics.json \
-      [--max_speed 85.0] [--spike_dev 120.0] [--max_spike_len 3] [--interp_max_gap 6]
+      [--homography pitch_H.npz] [--max_speed 85.0] [--max_pitch_speed 55.0] \
+      [--spike_dev 120.0] [--max_spike_len 3] [--interp_max_gap 6]
 """
 import argparse
 import json
 import time
 import numpy as np
+from ball_homography import load_homography
 
 
 def _infer_step(frames):
@@ -45,7 +31,9 @@ def _infer_step(frames):
 
 def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_min_frames=2,
                             relock_max_gap=4, gap_relock=10, relock_dist=150.0, step=None,
-                            resume_dist_strict=80.0):
+                            resume_dist_strict=80.0, homography=None, fps=29.97,
+                            max_pitch_speed=55.0, relock_pitch_dist=8.0,
+                            resume_dist_strict_yd=4.5):
     """Enforce max physical speed, reject bounce-back excursions, and require re-lock confirmation."""
     frames = sorted(track)
     if step is None:
@@ -59,6 +47,21 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
     removed = []
     if not det:
         return out, removed
+
+    def pair_speed_ok(f1, p1, f2, p2):
+        if homography is not None:
+            spd_yd = homography.pitch_speed_yd_s(f1, p1, f2, p2, fps=fps)
+            if spd_yd is not None:
+                return spd_yd <= max_pitch_speed
+        df = max(abs(f2 - f1), 1)
+        return float(np.hypot(p2[0] - p1[0], p2[1] - p1[1])) / df <= max_speed
+
+    def pair_relock_close(f1, p1, f2, p2):
+        if homography is not None:
+            d_yd = homography.pitch_distance_yd(f1, p1, f2, p2)
+            if d_yd is not None:
+                return d_yd <= relock_pitch_dist
+        return float(np.hypot(p2[0] - p1[0], p2[1] - p1[1])) <= relock_dist
 
     def is_confirmed(idx):
         """Check if det[idx] starts a spatially consistent run of at least relock_min_frames detections."""
@@ -76,20 +79,14 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
             if df > eff_relock_gap:
                 break
             np_ = track[nf]
-            spd = float(np.hypot(np_[0] - cur_p[0], np_[1] - cur_p[1])) / max(df, 1)
-            if spd <= max_speed:
+            if pair_speed_ok(cur_f, cur_p, nf, np_):
                 count += 1
                 cur_f, cur_p = nf, np_
             j += 1
         return count >= relock_min_frames
 
-    def old_traj_resumes(idx, last_f, last_p, cand_p=None, strict=False):
-        """Return True if a detection within eff_bounce frames of last_f is physically consistent with last_p.
-
-        strict=True (distant re-lock after a gap > gap_relock): a later detection only counts as the old
-        path resuming if it is closer to the old position than to the new candidate position and lies
-        within resume_dist_strict px of the old position. The loose 250 px test wrongly treated the
-        continuation of the new (real) path as an old-path return."""
+    def old_traj_resumes(idx, last_f, last_p, cand_f=None, cand_p=None, strict=False):
+        """Return True if a detection within eff_bounce frames of last_f is physically consistent with last_p."""
         j = idx + 1
         while j < len(det):
             nf = det[j]
@@ -97,6 +94,22 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
             if df > eff_bounce:
                 break
             np_ = track[nf]
+            if homography is not None:
+                d_old_yd = homography.pitch_distance_yd(last_f, last_p, nf, np_)
+                if d_old_yd is not None:
+                    if strict and cand_p is not None and cand_f is not None:
+                        d_new_yd = homography.pitch_distance_yd(cand_f, cand_p, nf, np_)
+                        if d_new_yd is not None:
+                            if d_old_yd < d_new_yd and d_old_yd <= resume_dist_strict_yd:
+                                return True
+                            j += 1
+                            continue
+                    else:
+                        spd_yd = d_old_yd / (max(df, 1) / float(fps))
+                        if spd_yd <= max_pitch_speed and d_old_yd <= 14.0:
+                            return True
+                        j += 1
+                        continue
             dist = float(np.hypot(np_[0] - last_p[0], np_[1] - last_p[1]))
             if strict:
                 d_new = float(np.hypot(np_[0] - cand_p[0], np_[1] - cand_p[1]))
@@ -120,20 +133,15 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
             continue
 
         df = f - last_f
-        dist = float(np.hypot(p[0] - last_p[0], p[1] - last_p[1]))
-        spd = dist / max(df, 1)
-
-        if df <= eff_gap_relock and spd <= max_speed:
+        if df <= eff_gap_relock and pair_speed_ok(last_f, last_p, f, p):
             out[f] = p
             last_f, last_p = f, p
-        elif df > eff_gap_relock and dist <= relock_dist:
+        elif df > eff_gap_relock and pair_relock_close(last_f, last_p, f, p):
             out[f] = p
             last_f, last_p = f, p
         else:
-            # Physically impossible jump or distant re-lock after gap.
-            # If the original trajectory resumes shortly, this is a bounce-back false positive.
-            distant_relock = df > eff_gap_relock and dist > relock_dist
-            if df <= eff_bounce and old_traj_resumes(idx, last_f, last_p, cand_p=p, strict=distant_relock):
+            distant_relock = df > eff_gap_relock and not pair_relock_close(last_f, last_p, f, p)
+            if df <= eff_bounce and old_traj_resumes(idx, last_f, last_p, cand_f=f, cand_p=p, strict=distant_relock):
                 removed.append(f)
                 continue
             if is_confirmed(idx):
@@ -146,7 +154,9 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
 
 
 def reject_bounce_spikes(track, max_spike_len=3, spike_dev=120.0, spike_win=15, max_speed=85.0,
-                         wide_spike_win=35, wide_anchor_dist=60.0, wide_anchor_speed=5.0):
+                         wide_spike_win=35, wide_anchor_dist=60.0, wide_anchor_speed=5.0,
+                         homography=None, fps=29.97, max_pitch_speed=55.0, spike_dev_yd=5.0,
+                         wide_anchor_dist_yd=3.5, wide_anchor_speed_yd=3.5):
     """Post-pass: drop any remaining 1..max_spike_len outlier runs between clean neighbours."""
     out = dict(track)
     removed = []
@@ -163,32 +173,68 @@ def reject_bounce_spikes(track, max_spike_len=3, spike_dev=120.0, spike_win=15, 
                 b = fr[i + run_len]
                 run = fr[i:i + run_len]
                 pa, pb = out[a], out[b]
-                anchor_dist = float(np.hypot(pb[0] - pa[0], pb[1] - pa[1]))
-                anchor_spd = anchor_dist / max(b - a, 1)
-                in_normal = (run[0] - a <= spike_win and b - run[-1] <= spike_win and anchor_spd <= max_speed)
-                in_wide = (wide_spike_win > spike_win
-                           and run[0] - a <= wide_spike_win and b - run[-1] <= wide_spike_win
-                           and anchor_dist <= wide_anchor_dist and anchor_spd <= wide_anchor_speed)
-                if in_normal or in_wide:
-                    devs = []
-                    for f in run:
-                        p = out[f]
-                        t = (f - a) / (b - a)
-                        ix = pa[0] + t * (pb[0] - pa[0])
-                        iy = pa[1] + t * (pb[1] - pa[1])
-                        devs.append(float(np.hypot(p[0] - ix, p[1] - iy)))
-                    if min(devs) > spike_dev and anchor_dist < min(devs):
+
+                use_pitch = False
+                if homography is not None:
+                    wa = homography.img_to_pitch(a, pa[0], pa[1])
+                    wb = homography.img_to_pitch(b, pb[0], pb[1])
+                    w_run = [homography.img_to_pitch(f, out[f][0], out[f][1]) for f in run] if (wa and wb) else []
+                    if wa is not None and wb is not None and all(w is not None for w in w_run):
+                        use_pitch = True
+
+                if use_pitch:
+                    anchor_dist_yd = float(np.hypot(wb[0] - wa[0], wb[1] - wa[1]))
+                    anchor_spd_yd = anchor_dist_yd / (max(b - a, 1) / float(fps))
+                    in_normal = (run[0] - a <= spike_win and b - run[-1] <= spike_win and anchor_spd_yd <= max_pitch_speed)
+                    in_wide = (wide_spike_win > spike_win
+                               and run[0] - a <= wide_spike_win and b - run[-1] <= wide_spike_win
+                               and anchor_dist_yd <= wide_anchor_dist_yd and anchor_spd_yd <= wide_anchor_speed_yd)
+                    if in_normal or in_wide:
+                        devs_yd = []
+                        for f, wf in zip(run, w_run):
+                            t = (f - a) / (b - a)
+                            ix = wa[0] + t * (wb[0] - wa[0])
+                            iy = wa[1] + t * (wb[1] - wa[1])
+                            devs_yd.append(float(np.hypot(wf[0] - ix, wf[1] - iy)))
+                        if min(devs_yd) > spike_dev_yd and anchor_dist_yd < min(devs_yd):
+                            for f in run:
+                                out[f] = None
+                                removed.append(f)
+                            changed = True
+                            break
+                else:
+                    anchor_dist = float(np.hypot(pb[0] - pa[0], pb[1] - pa[1]))
+                    anchor_spd = anchor_dist / max(b - a, 1)
+                    in_normal = (run[0] - a <= spike_win and b - run[-1] <= spike_win and anchor_spd <= max_speed)
+                    in_wide = (wide_spike_win > spike_win
+                               and run[0] - a <= wide_spike_win and b - run[-1] <= wide_spike_win
+                               and anchor_dist <= wide_anchor_dist and anchor_spd <= wide_anchor_speed)
+                    if in_normal or in_wide:
+                        devs = []
                         for f in run:
-                            out[f] = None
-                            removed.append(f)
-                        changed = True
-                        break
+                            p = out[f]
+                            t = (f - a) / (b - a)
+                            ix = pa[0] + t * (pb[0] - pa[0])
+                            iy = pa[1] + t * (pb[1] - pa[1])
+                            devs.append(float(np.hypot(p[0] - ix, p[1] - iy)))
+                        if min(devs) > spike_dev and anchor_dist < min(devs):
+                            for f in run:
+                                out[f] = None
+                                removed.append(f)
+                            changed = True
+                            break
                 i += 1
     return out, sorted(set(removed))
 
 
-def interpolate_short_gaps(track, max_gap=6, max_speed=30.0, min_anchor_conf=0.0, frames=None):
-    """Linearly interpolate missing gaps of length <= max_gap between clean bounding detections."""
+def interpolate_short_gaps(track, max_gap=6, max_speed=30.0, min_anchor_conf=0.0, frames=None,
+                           homography=None, fps=29.97, max_pitch_speed=35.0):
+    """Interpolate missing gaps of length <= max_gap between clean bounding detections.
+
+    When homography is provided and valid across the gap, interpolates linearly in pitch
+    coordinates and re-projects onto each frame so interpolated positions stay on the turf
+    during camera pans. Falls back to screen-space linear interpolation otherwise.
+    """
     frames = sorted(track) if frames is None else sorted(frames)
     out = {f: track.get(f) for f in frames}
     filled = []
@@ -201,12 +247,30 @@ def interpolate_short_gaps(track, max_gap=6, max_speed=30.0, min_anchor_conf=0.0
         if gap <= 0 or gap > max_gap:
             continue
         pa, pb = out[a], out[b]
+        if min(pa[2], pb[2]) < min_anchor_conf:
+            continue
+
+        gap_frames = list(range(a + step, b, step))
+        used_pitch = False
+        if homography is not None:
+            spd_yd = homography.pitch_speed_yd_s(a, pa, b, pb, fps=fps)
+            if spd_yd is not None:
+                if spd_yd > max_pitch_speed:
+                    continue
+                pts = [homography.interpolate_point(a, pa, b, pb, f) for f in gap_frames]
+                if all(pt is not None for pt in pts):
+                    conf_v = float(min(pa[2], pb[2]))
+                    for f, pt in zip(gap_frames, pts):
+                        out[f] = (float(pt[0]), float(pt[1]), conf_v)
+                        filled.append(f)
+                    used_pitch = True
+        if used_pitch:
+            continue
+
         spd = float(np.hypot(pb[0] - pa[0], pb[1] - pa[1])) / max(b - a, 1)
         if spd > max_speed:
             continue
-        if min(pa[2], pb[2]) < min_anchor_conf:
-            continue
-        for f in range(a + step, b, step):
+        for f in gap_frames:
             t = (f - a) / (b - a)
             out[f] = (
                 float(pa[0] + t * (pb[0] - pa[0])),
@@ -215,8 +279,6 @@ def interpolate_short_gaps(track, max_gap=6, max_speed=30.0, min_anchor_conf=0.0
             )
             filled.append(f)
     return out, filled
-
-
 
 
 def _point_in_poly(x, y, poly):
@@ -343,7 +405,9 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
                       relock_dist=150.0, interp_max_gap=0, interp_max_speed=30.0,
                       interp_min_conf=0.0, exclude_polygons=None, low_conf_candidates=None,
                       low_conf=0.12, high_conf=0.25, low_conf_max_gap=15, low_conf_gate=30.0,
-                      low_conf_ext_steps=1, low_conf_ext_gate=25.0, frames=None):
+                      low_conf_ext_steps=1, low_conf_ext_gate=25.0, frames=None,
+                      homography=None, fps=29.97, max_pitch_speed=55.0,
+                      relock_pitch_dist=8.0, spike_dev_yd=5.0, interp_max_pitch_speed=35.0):
     """Run optional polygon exclusion, physics filter, optional low-conf recovery, and short-gap interpolation."""
     frames = sorted(track) if frames is None else sorted(frames)
     step = _infer_step(frames)
@@ -357,6 +421,10 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
         gap_relock=gap_relock,
         relock_dist=relock_dist,
         step=step,
+        homography=homography,
+        fps=fps,
+        max_pitch_speed=max_pitch_speed,
+        relock_pitch_dist=relock_pitch_dist,
     )
     t2, rem_spike = reject_bounce_spikes(
         t1,
@@ -364,6 +432,10 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
         spike_dev=spike_dev,
         spike_win=max(spike_win, 3 * step),
         max_speed=max_speed,
+        homography=homography,
+        fps=fps,
+        max_pitch_speed=max_pitch_speed,
+        spike_dev_yd=spike_dev_yd,
     )
     low_added = []
     if low_conf_candidates:
@@ -386,6 +458,10 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
             spike_dev=spike_dev,
             spike_win=max(spike_win, 3 * step),
             max_speed=max_speed,
+            homography=homography,
+            fps=fps,
+            max_pitch_speed=max_pitch_speed,
+            spike_dev_yd=spike_dev_yd,
         )
         rem_spike = sorted(set(rem_spike) | set(rem_spike2))
     t3, filled = interpolate_short_gaps(
@@ -394,6 +470,9 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
         max_speed=interp_max_speed,
         min_anchor_conf=interp_min_conf,
         frames=frames,
+        homography=homography,
+        fps=fps,
+        max_pitch_speed=interp_max_pitch_speed,
     )
     stats = dict(
         n_input=sum(1 for f in frames if track.get(f) is not None),
@@ -406,25 +485,32 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
         removed_poly_frames=rem_poly,
         removed_speed_frames=rem_speed,
         removed_spike_frames=rem_spike,
+        homography_used=homography is not None,
     )
     return t3, stats
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--inp', required=True, help='input ball JSON ({"frames": [{"frame": i, "ball": [x, y] or null, "conf": c}]})')
+    ap.add_argument('--inp', required=True, help='input ball JSON {"frames": [{"frame": i, "ball": [x,y]|null, "conf": c}]}')
     ap.add_argument('--out', required=True, help='output filtered ball JSON')
-    ap.add_argument('--max_speed', type=float, default=85.0, help='max physical ball speed (px/frame)')
-    ap.add_argument('--bounce_lookahead', type=int, default=15, help='frames to look ahead for old-trajectory resumption on a jump')
-    ap.add_argument('--max_spike_len', type=int, default=3, help='max consecutive frames in a bounce-back spike')
-    ap.add_argument('--spike_dev', type=float, default=120.0, help='min deviation (px) from anchor line to drop a bounce-back spike')
-    ap.add_argument('--spike_win', type=int, default=15, help='max gap (frames) to clean anchor on each side of a spike')
-    ap.add_argument('--relock_min_frames', type=int, default=2, help='consecutive consistent detections required to re-lock after a jump/gap')
+    ap.add_argument('--homography', default=None, help='optional pitch_H.npz for pitch-space speed and interpolation')
+    ap.add_argument('--fps', type=float, default=29.97, help='video frame rate for pitch-space speed (yd/s)')
+    ap.add_argument('--max_speed', type=float, default=85.0, help='max physical ball speed fallback (px/frame)')
+    ap.add_argument('--max_pitch_speed', type=float, default=55.0, help='max physical ball speed on pitch (yd/s)')
+    ap.add_argument('--bounce_lookahead', type=int, default=15, help='frames to look ahead for original trajectory return')
+    ap.add_argument('--max_spike_len', type=int, default=3, help='max consecutive outlier frames for bounce-back rejection')
+    ap.add_argument('--spike_dev', type=float, default=120.0, help='min deviation (px) from anchor line for spike rejection')
+    ap.add_argument('--spike_dev_yd', type=float, default=5.0, help='min deviation (yd) from anchor line when homography is available')
+    ap.add_argument('--spike_win', type=int, default=15, help='max frame distance from spike edge to clean anchor')
+    ap.add_argument('--relock_min_frames', type=int, default=2, help='consistent detections required to confirm re-lock')
     ap.add_argument('--relock_max_gap', type=int, default=4, help='max frame gap between detections during re-lock confirmation')
     ap.add_argument('--gap_relock', type=int, default=10, help='gap length (frames) after which distant jumps require re-lock confirmation')
     ap.add_argument('--relock_dist', type=float, default=150.0, help='distance (px) after gap_relock that triggers re-lock confirmation')
+    ap.add_argument('--relock_pitch_dist', type=float, default=8.0, help='distance (yd) after gap_relock when homography is available')
     ap.add_argument('--interp_max_gap', type=int, default=6, help='max missing gap (frames) to linearly interpolate (0 disables)')
     ap.add_argument('--interp_max_speed', type=float, default=30.0, help='max implied speed (px/frame) for short-gap interpolation')
+    ap.add_argument('--interp_max_pitch_speed', type=float, default=35.0, help='max implied pitch speed (yd/s) for short-gap interpolation')
     ap.add_argument('--interp_min_conf', type=float, default=0.0, help='min anchor confidence for short-gap interpolation')
     ap.add_argument('--exclude_poly', default=None, help='JSON file with static exclusion polygons (e.g. scoreboard)')
     ap.add_argument('--low_conf_cands', default=None, help='optional JSON {"frames": [{"frame": i, "cands": [[x,y,conf], ...]}]}')
@@ -442,6 +528,7 @@ def main():
         track[f] = (float(b[0]), float(b[1]), float(d.get('conf', 1.0))) if b else None
 
     polygons = load_exclude_polygons(a.exclude_poly) if a.exclude_poly else None
+    homography = load_homography(a.homography) if a.homography else None
     low_cands = None
     if a.low_conf_cands:
         lc_data = json.load(open(a.low_conf_cands))
@@ -465,6 +552,12 @@ def main():
         interp_max_gap=a.interp_max_gap,
         interp_max_speed=a.interp_max_speed,
         interp_min_conf=a.interp_min_conf,
+        homography=homography,
+        fps=a.fps,
+        max_pitch_speed=a.max_pitch_speed,
+        relock_pitch_dist=a.relock_pitch_dist,
+        spike_dev_yd=a.spike_dev_yd,
+        interp_max_pitch_speed=a.interp_max_pitch_speed,
     )
     interp_set = set(f for f in out_track if out_track[f] is not None and track.get(f) is None)
     out_frames = []

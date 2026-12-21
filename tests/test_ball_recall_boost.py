@@ -96,7 +96,7 @@ class TestTwoTierHomographyGating(unittest.TestCase):
         self.assertIsNone(out[14])
 
     def test_filter_ball_track_with_corroborate_singletons_preserves_anchor(self):
-        H = _make_pan_homography(20, pan_px_per_frame=0.0, px_per_yd=20.0)
+        H = _make_pan_homography(25, pan_px_per_frame=0.0, px_per_yd=20.0)
         u10, v10 = H.pitch_to_img(10, 40.0, 20.0)
         u11, v11 = H.pitch_to_img(11, 40.2, 20.0)
         track = {f: None for f in range(25)}

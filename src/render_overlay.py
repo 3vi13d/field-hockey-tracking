@@ -28,11 +28,21 @@ TEAMCOL = {
 }
 
 
-def format_badge_text(team, track_id):
+def format_badge_text(team, track_id, profile=None, show_team_suffix=False):
     if team == 'umpire':
         return f"UMP #{track_id}"
+    num = profile.get('jersey_number') if isinstance(profile, dict) else None
+    name = profile.get('player_name') if isinstance(profile, dict) else None
     if team == 'gk':
+        if num is not None:
+            return f"GK #{num} {name}" if name else f"GK #{num}"
         return f"GK #{track_id}"
+    if num is not None:
+        if name:
+            return f"#{num} {name}"
+        return f"#{num} {team}" if team in ('A', 'B') else f"#{num}"
+    if show_team_suffix and team in ('A', 'B'):
+        return f"#{track_id} {team}"
     return f"#{track_id}"
 
 
@@ -87,6 +97,8 @@ def main():
     ap.add_argument('--teams', default=None, help='teams.json from adaptive_kit_v3.py (per-box labels aligned with --tracks)')
     ap.add_argument('--ball', default=None, help='ball detections JSON')
     ap.add_argument('--homography', default=None, help='optional pitch_H.npz for turf-pinned ball trails')
+    ap.add_argument('--player-profiles', '--player_profiles', dest='player_profiles', default=None,
+                    help='optional player_profiles.json for verified jersey/name badges')
     ap.add_argument('--out', required=True)
     ap.add_argument('--start', type=int, default=0, help='first video frame to render')
     ap.add_argument('--end', type=int, default=-1, help='last video frame to render (inclusive, -1 = end)')
@@ -105,6 +117,10 @@ def main():
     if a.ball:
         ball = {d['frame']: d for d in json.load(open(a.ball))['frames'] if d.get('ball')}
     homography = load_homography(a.homography) if a.homography else None
+    profiles_map = None
+    if a.player_profiles:
+        raw_prof = json.load(open(a.player_profiles))
+        profiles_map = raw_prof.get('tracks', raw_prof) if isinstance(raw_prof, dict) else {}
 
     cap = cv2.VideoCapture(a.video)
     if not cap.isOpened():
@@ -154,7 +170,8 @@ def main():
                 col = TEAMCOL.get(team, (245, 245, 245))
                 x1, y1, x2, y2 = [int(round(v)) for v in t['bbox']]
                 cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
-                badge(img, format_badge_text(team, t['track_id']), x1, y1, col)
+                prof = profiles_map.get(str(t['track_id'])) if profiles_map is not None else None
+                badge(img, format_badge_text(team, t['track_id'], profile=prof, show_team_suffix=(profiles_map is not None)), x1, y1, col)
             if b:
                 bdet += 1
                 x, y = int(round(b['ball'][0])), int(round(b['ball'][1]))

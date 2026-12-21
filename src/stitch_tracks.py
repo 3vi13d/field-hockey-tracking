@@ -151,6 +151,18 @@ def main():
     ap.add_argument('--pitch_ref', default=None, help='optional 3x3 image-to-pitch homography (.npy or JSON) for the reference frame 0; '
                    'with --homography, gating is done in pitch metres and --gate0/--gate_rate/--gate_max are metres')
     ap.add_argument('--base_runtime', type=float, default=None)
+    ap.add_argument('--profile_veto', action='store_true',
+                    help='enable Layer-1 hair/shoe Lab profile mismatch veto and tie-breaker during stitching')
+    ap.add_argument('--w_profile', type=float, default=0.05,
+                    help='weight on soft profile mismatch penalty / compatible fragment boost')
+    ap.add_argument('--hair_veto_l_diff', type=float, default=95.0,
+                    help='head/hair luminance difference threshold for hard mismatch veto')
+    ap.add_argument('--hair_veto_delta_e', type=float, default=110.0,
+                    help='head/hair Lab Euclidean distance threshold for hard mismatch veto')
+    ap.add_argument('--shoe_veto_delta_e', type=float, default=130.0,
+                    help='shoe/cleat Lab Euclidean distance threshold for hard mismatch veto')
+    ap.add_argument('--player_profiles', default=None,
+                    help='optional player_profiles.json keyed by input track_id for jersey conflict veto')
     a = ap.parse_args()
 
     if a.pitch_ref and not a.homography:
@@ -347,14 +359,29 @@ def main():
         tr['frames'] = set(x[0] for x in O)
         tr['id'] = idx
 
-    # ---- 3. optional sparse boundary-only appearance (with overlap freeze)
+    # ---- 3. optional sparse boundary-only appearance & Layer-1 player profiles (with overlap freeze)
     app_time = 0.0
     n_crops = 0
-    if a.appearance:
+    use_profiles = bool(a.profile_veto or a.player_profiles)
+    if use_profiles:
+        from player_profiles import (
+            aggregate_visual_profile,
+            extract_hair_shoe_features,
+            profile_mismatch_penalty,
+        )
+    ext_profiles = {}
+    if a.player_profiles:
+        raw_pp = json.load(open(a.player_profiles))
+        ext_profiles = raw_pp.get('tracks', raw_pp) if isinstance(raw_pp, dict) else {}
+
+    need_crops = bool(a.appearance or (a.profile_veto and a.video))
+    if need_crops:
         ta = time.perf_counter()
         import cv2
-        from reid_embedder import FieldHockeyReID
-        embedder = FieldHockeyReID(a.reid, mode=a.reid_mode)
+        embedder = None
+        if a.appearance:
+            from reid_embedder import FieldHockeyReID
+            embedder = FieldHockeyReID(a.reid, mode=a.reid_mode)
         need = collections.defaultdict(list)  # frame -> list of (tracklet idx, side, bbox)
         for tr in tracklets:
             O = tr['obs']
@@ -377,36 +404,68 @@ def main():
 
         crops_list = []
         crop_meta = []
+        vis_s = collections.defaultdict(list)
+        vis_e = collections.defaultdict(list)
+        max_need_f = max(need.keys()) if need else -1
         cap = cv2.VideoCapture(a.video)
         i = 0
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
+        while i <= max_need_f:
             if i in need:
+                ok, frame = cap.read()
+                if not ok:
+                    break
                 for tid_, side, b in need[i]:
-                    crops_list.append(extract_crop(frame, b))
-                    crop_meta.append((tid_, side))
+                    crop = extract_crop(frame, b)
+                    if a.appearance:
+                        crops_list.append(crop)
+                        crop_meta.append((tid_, side))
+                    if a.profile_veto:
+                        feat = extract_hair_shoe_features(crop)
+                        if side == 's':
+                            vis_s[tid_].append(feat)
+                        elif side == 'e':
+                            vis_e[tid_].append(feat)
+                        else:
+                            vis_s[tid_].append(feat)
+                            vis_e[tid_].append(feat)
+            else:
+                if not cap.grab():
+                    break
             i += 1
         cap.release()
-        n_crops = len(crops_list)
-        E_all = embedder.embed_crops(crops_list)
-        embs_s = collections.defaultdict(list)
-        embs_e = collections.defaultdict(list)
-        for (tid_, side), e in zip(crop_meta, E_all):
-            if side == 's':
-                embs_s[tid_].append(e)
-            elif side == 'e':
-                embs_e[tid_].append(e)
-            else:
-                embs_s[tid_].append(e)
-                embs_e[tid_].append(e)
-        for tr in tracklets:
-            es = np.mean(embs_s[tr['id']], axis=0)
-            ee = np.mean(embs_e[tr['id']], axis=0)
-            tr['emb_s'] = es / (np.linalg.norm(es) + 1e-9)
-            tr['emb_e'] = ee / (np.linalg.norm(ee) + 1e-9)
+        if a.appearance:
+            n_crops = len(crops_list)
+            E_all = embedder.embed_crops(crops_list)
+            embs_s = collections.defaultdict(list)
+            embs_e = collections.defaultdict(list)
+            for (tid_, side), e in zip(crop_meta, E_all):
+                if side == 's':
+                    embs_s[tid_].append(e)
+                elif side == 'e':
+                    embs_e[tid_].append(e)
+                else:
+                    embs_s[tid_].append(e)
+                    embs_e[tid_].append(e)
+            for tr in tracklets:
+                es = np.mean(embs_s[tr['id']], axis=0)
+                ee = np.mean(embs_e[tr['id']], axis=0)
+                tr['emb_s'] = es / (np.linalg.norm(es) + 1e-9)
+                tr['emb_e'] = ee / (np.linalg.norm(ee) + 1e-9)
+        if a.profile_veto:
+            for tr in tracklets:
+                tr['prof_s'] = aggregate_visual_profile(vis_s[tr['id']])
+                tr['prof_e'] = aggregate_visual_profile(vis_e[tr['id']])
         app_time = time.perf_counter() - ta
+
+    if ext_profiles:
+        for tr in tracklets:
+            ep = ext_profiles.get(str(tr['src']))
+            if ep:
+                for key in ('prof_s', 'prof_e'):
+                    if key not in tr:
+                        tr[key] = dict(ep)
+                    elif ep.get('jersey_number') is not None:
+                        tr[key]['jersey_number'] = ep['jersey_number']
 
 
     # ---- 4. motion + cluster Hungarian + global stitching
@@ -464,6 +523,20 @@ def main():
             if (not same_src) and (not in_cluster) and ad > a.app_max:
                 return None
             cost += a.w_app * ad
+        if use_profiles and ('prof_e' in A) and ('prof_s' in B):
+            pen = profile_mismatch_penalty(
+                A['prof_e'],
+                B['prof_s'],
+                check_veto=(not same_src) and (not in_cluster),
+                veto_kwargs=dict(
+                    hair_veto_l_diff=a.hair_veto_l_diff,
+                    hair_veto_delta_e=a.hair_veto_delta_e,
+                    shoe_veto_delta_e=a.shoe_veto_delta_e,
+                ),
+            )
+            if pen is None:
+                return None
+            cost += a.w_profile * pen
         if same_src:
             cost -= a.keep_bonus
         return cost

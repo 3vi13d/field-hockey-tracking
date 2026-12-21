@@ -1,60 +1,57 @@
 #!/usr/bin/env python3
-"""Combined ball + player + team-colour overlay renderer.
+"""Combined ball + player + team-colour + live match-stats overlay renderer.
 
 python src/render_overlay.py --video clip.mp4 --tracks tracks_stitched.json --out overlay.mp4 \
     [--teams teams.json] [--ball ball_dets.json] [--homography pitch_H.npz] \
+    [--player-profiles player_profiles.json] [--stats-json match_stats.json] \
     [--start 0 --end -1] [--title "Clip 1"]
 
 Players: boxes from the track file, coloured by team. Team labels come from --teams (the teams.json written
 by adaptive_kit_v3.py, aligned with the input tracks) or from the "team" field that stitch_tracks.py writes on
-each output box. Team A (darker kit) is drawn blue, Team B (lighter kit) white, 'umpire' amber/orange
-(UMP #<id>), 'gk' purple/magenta (GK #<id>), and legacy 'other' grey (#<id>).
+each output box. Team A (darker kit) is drawn blue, Team B (lighter kit) white, umpire amber/orange
+(UMP #<id>), gk purple/magenta (GK #<id>), and legacy other grey (#<id>).
 Ball: optional ball detection file {"frames": [{"frame": i, "ball": [x, y]}, ...]}; the last few detections
 are joined into a short fading trail. When --homography is provided, past trail points are projected onto
-the turf via their frame's homography and re-projected onto the current frame so the trail stays pinned to
+the turf via their frame homography and re-projected onto the current frame so the trail stays pinned to
 the turf during camera pans and zooms.
-Output is scaled to 1280x720 H.264 via ffmpeg.
+Stats HUD: optional --stats-json (from match_stats.py) draws a compact, semi-transparent broadcast HUD
+in the top-right corner showing live cumulative Territory %, Possession %, Circle Entries, and Ball Coverage.
+Output is encoded to H.264 yuv420p via ffmpeg (default 1280x720, configurable via --out-size).
 """
 import argparse, json, subprocess, collections
 import cv2, numpy as np
 from ball_homography import load_homography
 
 TEAMCOL = {
-    'A': (200, 90, 30),        # blue (BGR)
-    'B': (245, 245, 245),      # white
-    'umpire': (0, 165, 255),   # amber/orange
-    'gk': (190, 90, 190),      # purple/magenta
-    'other': (150, 150, 150),  # grey (backwards-compatible)
+    "A": (200, 90, 30),        # blue (BGR)
+    "B": (245, 245, 245),      # white
+    "umpire": (0, 165, 255),   # amber/orange
+    "gk": (190, 90, 190),      # purple/magenta
+    "other": (150, 150, 150),  # grey (backwards-compatible)
 }
 
 
 def format_badge_text(team, track_id, profile=None, show_team_suffix=False):
-    if team == 'umpire':
+    if team == "umpire":
         return f"UMP #{track_id}"
-    num = profile.get('jersey_number') if isinstance(profile, dict) else None
-    name = profile.get('player_name') if isinstance(profile, dict) else None
-    if team == 'gk':
+    num = profile.get("jersey_number") if isinstance(profile, dict) else None
+    name = profile.get("player_name") if isinstance(profile, dict) else None
+    if team == "gk":
         if num is not None:
             return f"GK #{num} {name}" if name else f"GK #{num}"
         return f"GK #{track_id}"
     if num is not None:
         if name:
             return f"#{num} {name}"
-        return f"#{num} {team}" if team in ('A', 'B') else f"#{num}"
-    if show_team_suffix and team in ('A', 'B'):
+        return f"#{num} {team}" if team in ("A", "B") else f"#{num}"
+    if show_team_suffix and team in ("A", "B"):
         return f"#{track_id} {team}"
     return f"#{track_id}"
 
 
 def compute_trail_segments(pts, current_frame, homography=None, max_trail_speed=85.0,
                            max_trail_speed_yd=55.0, fps=29.97, max_frame_gap=3, frame_bounds=None):
-    """Compute drawable ball trail segments ((x1, y1), (x2, y2), age) at current_frame.
-
-    When homography is provided and valid for a trail point's frame and current_frame, each
-    past point is projected onto the pitch and back onto current_frame so the trail stays
-    pinned to the turf behind the ball under camera pan/zoom. Falls back cleanly to raw
-    screen coordinates when homography is missing or degenerate.
-    """
+    """Compute drawable ball trail segments ((x1, y1), (x2, y2), age) at current_frame."""
     if len(pts) < 2:
         return []
     if homography is not None:
@@ -81,6 +78,101 @@ def compute_trail_segments(pts, current_frame, homography=None, max_trail_speed=
     return segments
 
 
+def get_frame_stats(stats_data, frame_idx):
+    """Extract cumulative HUD metrics at frame_idx from match_stats.json."""
+    if not isinstance(stats_data, dict):
+        return None
+    tl = stats_data.get("timeline")
+    if not isinstance(tl, dict):
+        return None
+    arr = tl.get("terr_a_pct")
+    if not arr:
+        return None
+    idx = max(0, min(int(frame_idx), len(arr) - 1))
+    return {
+        "terr_a_pct": float(tl["terr_a_pct"][idx]),
+        "terr_b_pct": float(tl["terr_b_pct"][idx]),
+        "poss_a_pct": float(tl["poss_a_pct"][idx]),
+        "poss_b_pct": float(tl["poss_b_pct"][idx]),
+        "circle_a": int(tl["circle_a"][idx]),
+        "circle_b": int(tl["circle_b"][idx]),
+        "ball_cov_pct": float(tl["ball_cov_pct"][idx]),
+    }
+
+
+def draw_stats_hud(img, frame_stats, team_a_label="Team A", team_b_label="Team B"):
+    """Draw a compact, semi-transparent broadcast stats HUD in the top-right corner."""
+    if frame_stats is None:
+        return img
+    h_img, w_img = img.shape[:2]
+    scale = max(0.75, min(1.25, w_img / 1920.0))
+    pad = int(round(12 * scale))
+    box_w = int(round(360 * scale))
+    box_h = int(round(156 * scale))
+    x2 = w_img - pad
+    x1 = max(pad, x2 - box_w)
+    y1 = pad
+    y2 = min(h_img - pad, y1 + box_h)
+
+    ov = img.copy()
+    cv2.rectangle(ov, (x1, y1), (x2, y2), (18, 24, 34), -1)
+    cv2.addWeighted(ov, 0.72, img, 0.28, 0, img)
+    cv2.rectangle(img, (x1, y1), (x2, y2), (110, 125, 145), 1, cv2.LINE_AA)
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    f_hdr = 0.54 * scale
+    f_row = 0.48 * scale
+    lx = x1 + int(round(12 * scale))
+    rx = x2 - int(round(12 * scale))
+    col_a = (225, 130, 50)   # bright blue (BGR)
+    col_b = (240, 240, 240)  # clean white
+    col_txt = (235, 240, 245)
+    col_dim = (175, 185, 200)
+
+    # Header with team colour chips
+    hy = y1 + int(round(22 * scale))
+    cv2.rectangle(img, (lx, hy - int(round(10 * scale))), (lx + int(round(10 * scale)), hy), col_a, -1)
+    cv2.putText(img, team_a_label[:12], (lx + int(round(15 * scale)), hy), font, f_hdr, col_txt, 1, cv2.LINE_AA)
+    b_txt = team_b_label[:12]
+    (btw, _), _ = cv2.getTextSize(b_txt, font, f_hdr, 1)
+    bx = rx - btw
+    cv2.rectangle(img, (bx - int(round(15 * scale)), hy - int(round(10 * scale))),
+                  (bx - int(round(5 * scale)), hy), col_b, -1)
+    cv2.putText(img, b_txt, (bx, hy), font, f_hdr, col_txt, 1, cv2.LINE_AA)
+    cv2.line(img, (lx, hy + int(round(7 * scale))), (rx, hy + int(round(7 * scale))), (75, 90, 110), 1)
+
+    def _draw_bar_row(row_y, label, pct_a, pct_b):
+        cv2.putText(img, label, (lx, row_y), font, f_row, col_dim, 1, cv2.LINE_AA)
+        val_txt = f"{pct_a:.0f}% | {pct_b:.0f}%"
+        (vtw, _), _ = cv2.getTextSize(val_txt, font, f_row, 1)
+        cv2.putText(img, val_txt, (rx - vtw, row_y), font, f_row, col_txt, 1, cv2.LINE_AA)
+        by1 = row_y + int(round(5 * scale))
+        by2 = by1 + int(round(7 * scale))
+        bar_w = rx - lx
+        frac = max(0.0, min(1.0, pct_a / max(1e-6, pct_a + pct_b)))
+        split_x = lx + int(round(bar_w * frac))
+        cv2.rectangle(img, (lx, by1), (split_x, by2), col_a, -1)
+        cv2.rectangle(img, (split_x, by1), (rx, by2), col_b, -1)
+
+    r1 = hy + int(round(28 * scale))
+    _draw_bar_row(r1, "Territory", frame_stats["terr_a_pct"], frame_stats["terr_b_pct"])
+    r2 = r1 + int(round(36 * scale))
+    _draw_bar_row(r2, "Possession", frame_stats["poss_a_pct"], frame_stats["poss_b_pct"])
+
+    r3 = r2 + int(round(34 * scale))
+    cv2.putText(img, "Circle Entries", (lx, r3), font, f_row, col_dim, 1, cv2.LINE_AA)
+    c_txt = f"{frame_stats['circle_a']}  |  {frame_stats['circle_b']}"
+    (ctw, _), _ = cv2.getTextSize(c_txt, font, f_row, 1)
+    cv2.putText(img, c_txt, (rx - ctw, r3), font, f_row, col_txt, 1, cv2.LINE_AA)
+
+    r4 = r3 + int(round(24 * scale))
+    cv2.putText(img, "Ball Coverage", (lx, r4), font, f_row, col_dim, 1, cv2.LINE_AA)
+    bc_txt = f"{frame_stats['ball_cov_pct']:.1f}%"
+    (bctw, _), _ = cv2.getTextSize(bc_txt, font, f_row, 1)
+    cv2.putText(img, bc_txt, (rx - bctw, r4), font, f_row, (120, 230, 255), 1, cv2.LINE_AA)
+    return img
+
+
 def badge(img, text, x, y, col):
     (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
     y0 = max(0, y - th - 6)
@@ -92,44 +184,60 @@ def badge(img, text, x, y, col):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--video', required=True)
-    ap.add_argument('--tracks', required=True)
-    ap.add_argument('--teams', default=None, help='teams.json from adaptive_kit_v3.py (per-box labels aligned with --tracks)')
-    ap.add_argument('--ball', default=None, help='ball detections JSON')
-    ap.add_argument('--homography', default=None, help='optional pitch_H.npz for turf-pinned ball trails')
-    ap.add_argument('--player-profiles', '--player_profiles', dest='player_profiles', default=None,
-                    help='optional player_profiles.json for verified jersey/name badges')
-    ap.add_argument('--out', required=True)
-    ap.add_argument('--start', type=int, default=0, help='first video frame to render')
-    ap.add_argument('--end', type=int, default=-1, help='last video frame to render (inclusive, -1 = end)')
-    ap.add_argument('--min_conf', type=float, default=0.30)
-    ap.add_argument('--title', default='Field hockey tracking')
-    ap.add_argument('--max_trail_speed', type=float, default=85.0, help='max ball speed (px/frame) fallback to connect trail segments')
-    ap.add_argument('--max_trail_speed_yd', type=float, default=55.0, help='max ball speed (yd/s) when homography is provided')
+    ap.add_argument("--video", required=True)
+    ap.add_argument("--tracks", required=True)
+    ap.add_argument("--teams", default=None, help="teams.json from adaptive_kit_v3.py (per-box labels aligned with --tracks)")
+    ap.add_argument("--ball", default=None, help="ball detections JSON")
+    ap.add_argument("--homography", "--pitch-H", dest="homography", default=None, help="optional pitch_H.npz for turf-pinned ball trails")
+    ap.add_argument("--player-profiles", "--player_profiles", dest="player_profiles", default=None,
+                    help="optional player_profiles.json for verified jersey/name badges")
+    ap.add_argument("--stats-json", "--stats_json", dest="stats_json", default=None,
+                    help="optional match_stats.json for live cumulative stats HUD")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--out-size", default="1280x720", help="output WxH (e.g. 1280x720 or 1920x1080)")
+    ap.add_argument("--preset", default="slow", help="ffmpeg libx264 preset")
+    ap.add_argument("--crf", type=int, default=22, help="ffmpeg libx264 crf")
+    ap.add_argument("--keep-audio", action="store_true", help="preserve original audio track from --video")
+    ap.add_argument("--start", type=int, default=0, help="first video frame to render")
+    ap.add_argument("--end", type=int, default=-1, help="last video frame to render (inclusive, -1 = end)")
+    ap.add_argument("--min_conf", type=float, default=0.30)
+    ap.add_argument("--title", default="Field hockey tracking")
+    ap.add_argument("--max_trail_speed", type=float, default=85.0, help="max ball speed (px/frame) fallback to connect trail segments")
+    ap.add_argument("--max_trail_speed_yd", type=float, default=55.0, help="max ball speed (yd/s) when homography is provided")
     a = ap.parse_args()
 
+    out_w, out_h = [int(v) for v in a.out_size.lower().split("x")]
+
     T = json.load(open(a.tracks))
-    tracks = {f['win_frame']: f['tracks'] for f in T['frames']}
+    tracks = {f["win_frame"]: f["tracks"] for f in T["frames"]}
     team_rows = None
     if a.teams:
-        team_rows = {f['win_frame']: row for f, row in zip(T['frames'], json.load(open(a.teams))['teams'])}
+        team_rows = {f["win_frame"]: row for f, row in zip(T["frames"], json.load(open(a.teams))["teams"])}
     ball = {}
     if a.ball:
-        ball = {d['frame']: d for d in json.load(open(a.ball))['frames'] if d.get('ball')}
+        ball = {d["frame"]: d for d in json.load(open(a.ball))["frames"] if d.get("ball")}
     homography = load_homography(a.homography) if a.homography else None
     profiles_map = None
     if a.player_profiles:
         raw_prof = json.load(open(a.player_profiles))
-        profiles_map = raw_prof.get('tracks', raw_prof) if isinstance(raw_prof, dict) else {}
+        profiles_map = raw_prof.get("tracks", raw_prof) if isinstance(raw_prof, dict) else {}
+    stats_data = json.load(open(a.stats_json)) if a.stats_json else None
+    team_a_label = stats_data.get("labels", {}).get("A", "Team A") if isinstance(stats_data, dict) else "Team A"
+    team_b_label = stats_data.get("labels", {}).get("B", "Team B") if isinstance(stats_data, dict) else "Team B"
 
     cap = cv2.VideoCapture(a.video)
     if not cap.isOpened():
-        raise SystemExit(f'cannot open video: {a.video}')
+        raise SystemExit(f"cannot open video: {a.video}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    ff = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', '1280x720',
-                           '-r', f'{fps}', '-i', '-', '-c:v', 'libx264', '-preset', 'slow', '-pix_fmt', 'yuv420p',
-                           '-crf', '22', '-movflags', '+faststart', a.out], stdin=subprocess.PIPE)
-    hist = collections.deque(maxlen=13)  # (frame, x, y) detected ball positions
+    ff_cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
+              "-s", f"{out_w}x{out_h}", "-r", f"{fps}", "-i", "-"]
+    if a.keep_audio and a.start == 0 and a.end < 0:
+        ff_cmd += ["-i", a.video, "-map", "0:v:0", "-map", "1:a:0?", "-c:a", "copy", "-shortest"]
+    ff_cmd += ["-c:v", "libx264", "-preset", a.preset, "-pix_fmt", "yuv420p",
+               "-crf", str(a.crf), "-movflags", "+faststart", a.out]
+    ff = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
+
+    hist = collections.deque(maxlen=13)
     i = 0; npl = []; bdet = 0; nfr = 0
     while True:
         ok, f = cap.read()
@@ -139,7 +247,7 @@ def main():
             break
         b = ball.get(i)
         if b:
-            hist.append((i, b['ball'][0], b['ball'][1]))
+            hist.append((i, b["ball"][0], b["ball"][1]))
         if i >= a.start:
             nfr += 1
             img = f.copy()
@@ -160,30 +268,37 @@ def main():
                 cv2.line(img, (int(round(p1[0])), int(round(p1[1]))),
                          (int(round(p2[0])), int(round(p2[1]))), col, 2, cv2.LINE_AA)
             rows = tracks.get(i, [])
-            players = [(j, t) for j, t in enumerate(rows) if t.get('conf', 1) >= a.min_conf]
+            players = [(j, t) for j, t in enumerate(rows) if t.get("conf", 1) >= a.min_conf]
             npl.append(len(players))
             for j, t in players:
                 if team_rows is not None and i in team_rows and j < len(team_rows[i]):
                     team = team_rows[i][j]
                 else:
-                    team = t.get('team', 'B')
+                    team = t.get("team", "B")
                 col = TEAMCOL.get(team, (245, 245, 245))
-                x1, y1, x2, y2 = [int(round(v)) for v in t['bbox']]
+                x1, y1, x2, y2 = [int(round(v)) for v in t["bbox"]]
                 cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
-                prof = profiles_map.get(str(t['track_id'])) if profiles_map is not None else None
-                badge(img, format_badge_text(team, t['track_id'], profile=prof, show_team_suffix=(profiles_map is not None)), x1, y1, col)
+                prof = profiles_map.get(str(t["track_id"])) if profiles_map is not None else None
+                badge(img, format_badge_text(team, t["track_id"], profile=prof, show_team_suffix=(profiles_map is not None)), x1, y1, col)
             if b:
                 bdet += 1
-                x, y = int(round(b['ball'][0])), int(round(b['ball'][1]))
+                x, y = int(round(b["ball"][0])), int(round(b["ball"][1]))
                 cv2.circle(img, (x, y), 13, (0, 0, 0), 4, cv2.LINE_AA)
                 cv2.circle(img, (x, y), 13, (0, 255, 255), 2, cv2.LINE_AA)
                 cv2.circle(img, (x, y), 3, (0, 255, 255), -1, cv2.LINE_AA)
-            hud = f"{a.title} | Players: {len(players)}" + (f" | Ball: {'detected' if b else '--'}" if a.ball else '')
+            hud = f"{a.title} | Players: {len(players)}" + (f" | Ball: {'detected' if b else '--'}" if a.ball else "")
             (tw, th), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 1)
             ov = img.copy(); cv2.rectangle(ov, (8, 8), (8 + tw + 16, 8 + th + 14), (0, 0, 0), -1)
             cv2.addWeighted(ov, 0.6, img, 0.4, 0, img)
             cv2.putText(img, hud, (16, 8 + th + 7), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 1, cv2.LINE_AA)
-            ff.stdin.write(cv2.resize(img, (1280, 720), interpolation=cv2.INTER_AREA).tobytes())
+            if stats_data is not None:
+                fstats = get_frame_stats(stats_data, i)
+                draw_stats_hud(img, fstats, team_a_label=team_a_label, team_b_label=team_b_label)
+            if (w_img, h_img) != (out_w, out_h):
+                out_frame = cv2.resize(img, (out_w, out_h), interpolation=cv2.INTER_AREA)
+            else:
+                out_frame = img
+            ff.stdin.write(out_frame.tobytes())
         i += 1
     ff.stdin.close(); ff.wait(); cap.release()
     stats = dict(frames=nfr, avg_players=round(float(np.mean(npl)), 2) if npl else 0.0)
@@ -192,5 +307,5 @@ def main():
     print(json.dumps(stats))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

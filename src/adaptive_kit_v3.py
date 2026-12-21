@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Adaptive per-game kit classifier v3.1: upper+lower kit clustering, domain-accurate REF/GK bucket
-(neon yellow / neon pink-red officials and teal-cyan goalkeepers, strictly far from both outfield team centroids),
-and general mid-track team-flip + REF/GK-flip splitting.
+"""Adaptive per-game kit classifier v3.2: upper+lower kit clustering, explicit umpire/gk roles
+(neon yellow / neon pink-red officials and teal-cyan / dark-smock goalkeepers, strictly far from both
+outfield team centroids, with optional pitch-homography near-goal gating), and general mid-track
+team-flip + non-team-flip splitting.
 
 Input should be the on-field tracks from pitch_mask.py, so off-field objects do not take part in the clustering.
 
 python adaptive_kit_v3.py --tracks tracks_onfield.json --video clip.mp4 --out teams_v3.json \
-    --out_tracks tracks_v3split.json --out_teams_split teams_v3split.json
+    --out_tracks tracks_v3split.json --out_teams_split teams_v3split.json [--homography pitch_H.npz]
 """
 import argparse, json, time, collections
 import cv2, numpy as np
 from sklearn.cluster import KMeans
 
+NON_TEAM_LABELS = ('other', 'umpire', 'gk')
+
+
 def is_dark_gk_color(up3, sat, cent_dark, cent_light, is_far,
-                     dark_team_min_chroma=10.0, dark_gk_dl=50.0,
-                     dark_gk_max_chroma=12.0, dark_gk_max_sat=25.0,
+                     dark_team_min_chroma=10.0, dark_gk_dl=40.0,
+                     dark_gk_max_chroma=12.0, dark_gk_max_sat=30.0,
                      dark_gk_dark_l=78.0):
     """Detect black/charcoal-smock goalkeepers when the dark outfield team wears a chromatic kit."""
     if not is_far or np.isnan(up3).any():
@@ -30,6 +34,86 @@ def is_dark_gk_color(up3, sat, cent_dark, cent_light, is_far,
     sat_ok = (not np.isnan(sat)) and float(sat) <= dark_gk_max_sat
     very_dark = L <= dark_gk_dark_l
     return bool(sat_ok or very_dark)
+
+
+def is_white_jersey_with_dark_overlay(white_frac, sat, cent_dark, cent_light,
+                                      min_white_frac=0.15, max_sat=45.0,
+                                      light_team_min_l=180.0, light_team_max_chroma=12.0,
+                                      dark_team_min_chroma=10.0):
+    """Detect light/white-jersey players whose median torso L is pulled down by a dark number, stick, or shadow.
+
+    Active only when the light outfield team wears a bright achromatic kit and the dark team is chromatic.
+    """
+    if np.isnan(white_frac):
+        return False
+    if float(cent_light[0]) < light_team_min_l:
+        return False
+    if float(np.hypot(cent_light[1], cent_light[2])) > light_team_max_chroma:
+        return False
+    if float(np.hypot(cent_dark[1], cent_dark[2])) < dark_team_min_chroma:
+        return False
+    if float(white_frac) < min_white_frac:
+        return False
+    if (not np.isnan(sat)) and float(sat) > max_sat:
+        return False
+    return True
+
+
+def classify_non_team_role(kind, pitch_xy=None, goal_margin_yd=18.0,
+                           pitch_len_yd=100.0, pitch_wid_yd=60.0, min_valid_pts=3):
+    """Split a non-team track/segment into 'umpire', 'gk', or fallback 'other'.
+
+    Domain rules:
+    - Goalkeepers are only allowed near their goals (x <= goal_margin_yd or x >= pitch_len_yd - goal_margin_yd).
+    - Bright high-chroma official tops (pink/red, yellow) are umpires even when standing near the circle.
+    - When homography is valid for the track, midfield non-team tracks are always 'umpire'.
+    - When homography is absent or drifted, fall back to colour/kit cue ('pink'/'yellow' -> 'umpire',
+      'goalkeeper'/'dark_gk' -> 'gk', else 'other').
+    """
+    valid = []
+    if pitch_xy:
+        for pt in pitch_xy:
+            if pt is None or len(pt) < 2:
+                continue
+            x, y = float(pt[0]), float(pt[1])
+            if np.isfinite(x) and np.isfinite(y) and -5.0 <= x <= pitch_len_yd + 5.0 and -5.0 <= y <= pitch_wid_yd + 5.0:
+                valid.append((x, y))
+        req = min(min_valid_pts, len(pitch_xy))
+        if len(valid) >= req and len(valid) >= 0.25 * len(pitch_xy):
+            if kind in ('pink', 'yellow'):
+                return 'umpire'
+            x_med = float(np.median([p[0] for p in valid]))
+            y_med = float(np.median([p[1] for p in valid]))
+            near_goal = (x_med <= goal_margin_yd or x_med >= pitch_len_yd - goal_margin_yd) and (-5.0 <= y_med <= pitch_wid_yd + 5.0)
+            return 'gk' if near_goal else 'umpire'
+
+    if kind in ('pink', 'yellow'):
+        return 'umpire'
+    if kind in ('goalkeeper', 'dark_gk'):
+        return 'gk'
+    return 'other'
+
+
+def project_footpoints(o_seg, frames_list, H_yd):
+    """Project segment box footpoints ((x1+x2)/2, y2) to pitch yards via per-frame homographies."""
+    if H_yd is None:
+        return None
+    pts = []
+    n_h = len(H_yd)
+    for x in o_seg:
+        fi = x[0]
+        if fi < 0 or fi >= n_h:
+            continue
+        H = H_yd[fi]
+        if np.isnan(H).any():
+            continue
+        b = frames_list[fi]['tracks'][x[1]]['bbox']
+        cx = 0.5 * (b[0] + b[2])
+        cy = b[3]
+        p = H @ np.array([cx, cy, 1.0], dtype=float)
+        if abs(p[2]) > 1e-9:
+            pts.append((float(p[0] / p[2]), float(p[1] / p[2])))
+    return pts
 
 
 def suppress_other_sandwiches(long_runs, sandwich_min_run=50):
@@ -78,6 +162,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--tracks', required=True); ap.add_argument('--video', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--out_tracks', default=None); ap.add_argument('--out_teams_split', default=None)
+    ap.add_argument('--homography', default=None, help='optional pitch_H.npz for near-goal GK vs midfield umpire role gating')
+    ap.add_argument('--goal_margin_yd', type=float, default=18.0, help='max distance from either goal line (yd) to classify a non-team track as gk')
     ap.add_argument('--min_len', type=int, default=10)
     ap.add_argument('--smooth_win', type=int, default=9)
     ap.add_argument('--other_d', type=float, default=0.6)
@@ -92,11 +178,12 @@ def main():
     ap.add_argument('--gk_min_len', type=int, default=10)
     ap.add_argument('--dark_gk_d', type=float, default=0.58)
     ap.add_argument('--dark_team_min_chroma', type=float, default=10.0)
-    ap.add_argument('--dark_gk_dl', type=float, default=50.0)
+    ap.add_argument('--dark_gk_dl', type=float, default=40.0)
     ap.add_argument('--dark_gk_max_chroma', type=float, default=12.0)
-    ap.add_argument('--dark_gk_max_sat', type=float, default=25.0)
+    ap.add_argument('--dark_gk_max_sat', type=float, default=30.0)
     ap.add_argument('--dark_gk_dark_l', type=float, default=78.0, help='upper-torso Lab L at or below which a low-chroma dark goalkeeper smock is accepted regardless of saturation')
     ap.add_argument('--lower_weight', type=float, default=0.45, help='weight of lower-kit (skirt/shorts) Lab features in A/B team voting')
+    ap.add_argument('--white_jersey_min_frac', type=float, default=0.15, help='min bright neutral-white pixel share in upper torso to rescue white jerseys with dark numbers/shadows')
     ap.add_argument('--other_split_run', type=int, default=20, help='min smoothed run length to split REF/GK <-> team')
     ap.add_argument('--other_sandwich_min_run', type=int, default=50, help='min run length to keep an A->other->A or other->A->other sandwich')
     ap.add_argument('--team_split_run', type=int, default=25, help='min smoothed run length to split Team A <-> Team B')
@@ -105,20 +192,25 @@ def main():
 
     T = json.load(open(a.tracks))
     by = {f['win_frame']: f['tracks'] for f in T['frames']}
+    H_yd = None
+    if a.homography:
+        npz = np.load(a.homography)
+        if 'H_img_to_pitch_yd' in npz:
+            H_yd = npz['H_img_to_pitch_yd']
 
     def region_feat(img, mask_ok, y0, y1, x0, x1):
         c = img[y0:y1, x0:x1]; m = mask_ok[y0:y1, x0:x1]
         if c.size == 0 or m.sum() < 0.15 * m.size:
-            return [np.nan, np.nan, np.nan]
+            return [np.nan, np.nan, np.nan], None
         px = c[m].astype(float)
-        return [float(np.median(px[:, 0])), float(np.median(px[:, 1])) - 128, float(np.median(px[:, 2])) - 128]
+        return [float(np.median(px[:, 0])), float(np.median(px[:, 1])) - 128, float(np.median(px[:, 2])) - 128], px
 
     def box_feat(f, b):
         x1, y1, x2, y2 = [int(round(z)) for z in b]
         x1, y1 = max(0, x1), max(0, y1); x2, y2 = min(f.shape[1], x2), min(f.shape[0], y2)
         c = f[y1:y2, x1:x2]
         if c.size == 0 or c.shape[0] < 6 or c.shape[1] < 4:
-            return [np.nan] * 8
+            return [np.nan] * 9
         hsv = cv2.cvtColor(c, cv2.COLOR_BGR2HSV)
         green = cv2.inRange(hsv, (30, 40, 30), (95, 255, 255))
         green = cv2.dilate(green, np.ones((3, 3), np.uint8))
@@ -128,8 +220,13 @@ def main():
         y_u0, y_u1 = int(.15 * h), max(int(.15 * h) + 1, int(.45 * h))
         y_l0, y_l1 = int(.50 * h), max(int(.50 * h) + 1, int(.72 * h))
         x_0, x_1 = int(.25 * w), max(int(.25 * w) + 1, int(.75 * w))
-        up = region_feat(lab, ok, y_u0, y_u1, x_0, x_1)
-        lo = region_feat(lab, ok, y_l0, y_l1, x_0, x_1)
+        up, up_px = region_feat(lab, ok, y_u0, y_u1, x_0, x_1)
+        lo, _ = region_feat(lab, ok, y_l0, y_l1, x_0, x_1)
+        if up_px is None:
+            white_frac = np.nan
+        else:
+            up_chroma = np.hypot(up_px[:, 1] - 128.0, up_px[:, 2] - 128.0)
+            white_frac = float(np.mean((up_px[:, 0] >= 195.0) & (up_chroma <= 7.5)))
         hs = hsv[y_u0:y_u1, x_0:x_1]
         hs_ok = ok[y_u0:y_u1, x_0:x_1]
         if hs.size == 0 or hs_ok.sum() < 0.15 * hs_ok.size:
@@ -138,7 +235,7 @@ def main():
             px = hs[hs_ok].astype(float)
             chrom = px[px[:, 1] > 40]
             hue_sat = [float(np.median(chrom[:, 0])) if len(chrom) > 5 else np.nan, float(np.median(px[:, 1]))]
-        return up + lo + hue_sat
+        return up + lo + hue_sat + [white_frac]
 
     t0 = time.perf_counter()
     cap = cv2.VideoCapture(a.video); feats = {}; i = 0
@@ -258,13 +355,13 @@ def main():
         return dA, dB
 
     def box_class_seq(o):
-        """Per observation: 0='A', 1='B', 2='other', -1=unknown."""
+        """Per observation: 0='A', 1='B', 2=non-team, -1=unknown."""
         out = []
         for x in o:
             fv = feats[(x[0], x[1])]
             up3 = np.array(fv[:3], float)
             lo3 = np.array(fv[3:6], float)
-            hue, sat = fv[6], fv[7]
+            hue, sat, wf = fv[6], fv[7], fv[8]
             if np.isnan(up3).any():
                 out.append(-1); continue
             zu = (up3 - mu) / sd
@@ -282,18 +379,22 @@ def main():
             )
             if yel or pnk or gkk or dgk:
                 out.append(2)
+            elif is_white_jersey_with_dark_overlay(
+                wf, sat, cent_dark, cent_light, min_white_frac=a.white_jersey_min_frac
+            ):
+                out.append(1)
             else:
                 dA, dB = team_dists(up3, lo3)
                 out.append(0 if dA < dB else 1)
         return np.array(out, int)
 
     def seg_summary_label(o_seg, fallback):
-        """Classify a segment using its median upper+lower kit features and REF/GK colour rules."""
+        """Classify a segment using its median upper+lower kit features and REF/GK role rules."""
         F = np.array([feats[(x[0], x[1])] for x in o_seg], float)
         with np.errstate(all='ignore'):
             med = np.nanmedian(F, axis=0)
         up3, lo3 = med[:3], med[3:6]
-        hue, sat = med[6], med[7]
+        hue, sat, wf = med[6], med[7], med[8]
         if np.isnan(up3).any():
             return fallback, 0.0
         zu = (up3 - mu) / sd
@@ -311,9 +412,21 @@ def main():
             dark_gk_dark_l=a.dark_gk_dark_l,
         )
         if yel or pnk or gkk or dgk:
-            return 'other', dm / max(sep, 1e-6)
+            if gkk or dgk:
+                kind = 'goalkeeper'
+            elif pnk:
+                kind = 'pink'
+            else:
+                kind = 'yellow'
+            pxy = project_footpoints(o_seg, T['frames'], H_yd)
+            role = classify_non_team_role(kind, pitch_xy=pxy, goal_margin_yd=a.goal_margin_yd)
+            return role, dm / max(sep, 1e-6)
         dA, dB = team_dists(up3, lo3)
         margin = abs(dA - dB) / max(sep, 1e-6)
+        if is_white_jersey_with_dark_overlay(
+            wf, sat, cent_dark, cent_light, min_white_frac=a.white_jersey_min_frac
+        ):
+            return 'B', max(margin, 0.5)
         return ('A' if dA < dB else 'B'), margin
 
     def boxes_of(o_seg):
@@ -326,11 +439,15 @@ def main():
             med = np.nanmedian(F, axis=0)
         if np.isnan(med[:3]).any():
             return fallback if fallback in ('A', 'B') else 'A'
+        if is_white_jersey_with_dark_overlay(
+            med[8], med[7], cent_dark, cent_light, min_white_frac=a.white_jersey_min_frac
+        ):
+            return 'B'
         dA, dB = team_dists(med[:3], med[3:6])
         return 'A' if dA < dB else 'B'
 
     def guard_edge_sliver(label, o_seg, fallback):
-        if label == 'other' and is_edge_sliver(boxes_of(o_seg), frame_w):
+        if label in NON_TEAM_LABELS and is_edge_sliver(boxes_of(o_seg), frame_w):
             return base_team_label(o_seg, fallback)
         return label
 
@@ -386,14 +503,16 @@ def main():
                 lab_r, mar_r = seg_summary_label(o[c_pos:next_end], v1_team[tid])
                 if lab_l != lab_r:
                     # For A <-> B flips, require clear centroid margin on both sides so shadows/occlusions don't over-split
-                    if 'other' in (lab_l, lab_r) or (mar_l >= a.team_split_margin and mar_r >= a.team_split_margin):
+                    if (lab_l in NON_TEAM_LABELS or lab_r in NON_TEAM_LABELS) or (mar_l >= a.team_split_margin and mar_r >= a.team_split_margin):
                         valid_cuts.append(c_pos)
                         cur_start = c_pos
 
         if not valid_cuts:
             sid = tid
             if is_other[k0]:
-                seg_label[sid] = guard_edge_sliver('other', o, v1_team[tid])
+                pxy = project_footpoints(o, T['frames'], H_yd)
+                role = classify_non_team_role(other_kind.get(tid), pitch_xy=pxy, goal_margin_yd=a.goal_margin_yd)
+                seg_label[sid] = guard_edge_sliver(role, o, v1_team[tid])
             else:
                 # Use upper+lower kit summary for team assignment (helps dark-shirt players with bare arms)
                 sl, _ = seg_summary_label(o, v1_team[tid])
@@ -431,6 +550,8 @@ def main():
                    separation_std=round(sep, 3),
                    params=dict(other_d=a.other_d, other_min_len=a.other_min_len, yellow_db=a.yellow_db, pink_da=a.pink_da,
                                official_sat=a.official_sat, gk_s=a.gk_s, gk_hue=[a.gk_hue_lo, a.gk_hue_hi], gk_a=a.gk_a,
+                               dark_gk_max_sat=a.dark_gk_max_sat, white_jersey_min_frac=a.white_jersey_min_frac,
+                               goal_margin_yd=a.goal_margin_yd,
                                lower_weight=a.lower_weight, team_split_run=a.team_split_run, other_split_run=a.other_split_run),
                    diag=diag, runtime_s=round(el, 2)), open(a.out, 'w'))
     if a.out_tracks:

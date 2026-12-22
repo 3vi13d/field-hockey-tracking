@@ -33,7 +33,7 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
                             relock_max_gap=4, gap_relock=10, relock_dist=150.0, step=None,
                             resume_dist_strict=80.0, homography=None, fps=29.97,
                             max_pitch_speed=55.0, relock_pitch_dist=8.0,
-                            resume_dist_strict_yd=4.5):
+                            resume_dist_strict_yd=4.5, short_gap_guard=4):
     """Enforce max physical speed, reject bounce-back excursions, and require re-lock confirmation."""
     frames = sorted(track)
     if step is None:
@@ -142,6 +142,11 @@ def filter_speed_and_relock(track, max_speed=85.0, bounce_lookahead=15, relock_m
         else:
             distant_relock = df > eff_gap_relock and not pair_relock_close(last_f, last_p, f, p)
             if df <= eff_bounce and old_traj_resumes(idx, last_f, last_p, cand_f=f, cand_p=p, strict=distant_relock):
+                removed.append(f)
+                continue
+            if short_gap_guard > 0 and df <= short_gap_guard:
+                # Within a short gap an impossible-speed jump can only be a detection switch,
+                # so never restart the track here; keep waiting for the old track.
                 removed.append(f)
                 continue
             if is_confirmed(idx):
@@ -564,7 +569,7 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
                       homography=None, fps=29.97, max_pitch_speed=55.0,
                       relock_pitch_dist=8.0, spike_dev_yd=5.0, interp_max_pitch_speed=35.0,
                       low_conf_gate_yd=1.0, low_conf_ext_min_hits=1,
-                      corroborate_singletons=False):
+                      corroborate_singletons=False, short_gap_guard=4):
     """Run optional polygon exclusion, physics filter, optional low-conf recovery, and short-gap interpolation."""
     frames = sorted(track) if frames is None else sorted(frames)
     step = _infer_step(frames)
@@ -595,6 +600,7 @@ def filter_ball_track(track, max_speed=85.0, bounce_lookahead=15, max_spike_len=
         fps=fps,
         max_pitch_speed=max_pitch_speed,
         relock_pitch_dist=relock_pitch_dist,
+        short_gap_guard=short_gap_guard,
     )
     t2, rem_spike = reject_bounce_spikes(
         t1,
@@ -695,6 +701,7 @@ def main():
     ap.add_argument('--low_conf_gate_yd', type=float, default=1.0, help='spatial gate (yd) for homography-aware low-conf recovery')
     ap.add_argument('--low_conf_ext_steps', type=int, default=1, help='outward extension steps for low-conf recovery')
     ap.add_argument('--low_conf_ext_min_hits', type=int, default=1, help='min hits required to commit outward low-conf extension')
+    ap.add_argument('--short_gap_guard', type=int, default=4, help='reject impossible-speed restarts within this many frames of the last accepted detection (0 disables)')
     ap.add_argument('--corroborate_singletons', action='store_true', help='corroborate isolated high-conf anchors with tight low-conf neighbors')
     a = ap.parse_args()
 
@@ -742,6 +749,7 @@ def main():
         relock_pitch_dist=a.relock_pitch_dist,
         spike_dev_yd=a.spike_dev_yd,
         interp_max_pitch_speed=a.interp_max_pitch_speed,
+        short_gap_guard=a.short_gap_guard,
     )
     interp_set = set(f for f in out_track if out_track[f] is not None and track.get(f) is None)
     out_frames = []

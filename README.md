@@ -64,6 +64,24 @@ If `--model` is omitted, `track_players.py` uses the COCO `person` class of a st
 
 Stitch settings `--min_run 8 --max_gap 60 --gate_max 2.0` were chosen on Clip 1, so treat them as mildly tuned.
 
+## Broadcast stats from the scoreboard and commentary (optional)
+
+`src/run_broadcast_stats.py` reads the on-screen scorebug with local OCR and the commentary audio with local speech-to-text, then lines the two up to produce goal times, confirmed score changes, probable scorers and basic match rates. Everything runs on the CPU of the local machine.
+
+```bash
+# Optional dependencies, only needed for broadcast stats
+pip install rapidocr-onnxruntime faster-whisper
+# ffmpeg must be on the PATH for audio extraction
+
+python src/run_broadcast_stats.py data/broadcast_clip_a.mp4 --out outputs/broadcast_clip_a_events.json
+```
+
+- `src/scoreboard_ocr.py` samples the scorebug every 2 s, parses team codes, scores, period and clock, and debounces single-sample misreads. Clips with no scorebug report `scoreboard_present: false`.
+- `src/commentary_events.py` extracts the audio with `ffmpeg`, skips clips with no audio stream or a silent track, transcribes with `faster-whisper` (`base.en` by default), and extracts goals, shots, saves, penalty corners and cards. Clock readings such as "7-18 left" are not treated as spoken scores, and repeated goal calls or spoken scores are merged.
+- Scoreboard goals are matched with commentary in a time window. Shot, save and penalty-corner rates stay empty unless confirmed counts are supplied with `--counts`.
+
+These packages are not in `requirements.txt`, so the tracking pipeline and its tests install and run without them. The speech model is downloaded once on first use and cached locally; pass `--model-dir` to choose the cache directory.
+
 ## Next steps
 
 - Train a player detector natively at full-frame 1280 px to recover recall on small distant players.

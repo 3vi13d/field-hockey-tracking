@@ -82,6 +82,19 @@ python src/run_broadcast_stats.py data/broadcast_clip_a.mp4 --out outputs/broadc
 
 These packages are not in `requirements.txt`, so the tracking pipeline and its tests install and run without them. The speech model is downloaded once on first use and cached locally; pass `--model-dir` to choose the cache directory.
 
+## Hybrid vision-triage queue sorter (optional)
+
+`src/hybrid_triage_sort.py` reorders a labelling pack so likely balls are reviewed first and likely empty frames last. Match tracking itself stays fully local: cloud vision models are used only on the small set of hard frames mined for human labelling, and 0% of those frames are auto-deleted. Task A candidate crops default to Claude Sonnet 5.6; Task B hard-miss tiles default to GPT-6.3 Astra. See `docs/hybrid_vision_triage.md` and the pipeline infographic in `docs/`.
+
+```bash
+# Optional dependency, only needed for live API calls
+pip install requests
+
+python src/hybrid_triage_sort.py /path/to/pack --video clip.mp4 --task task_b --dry-run --max-usd 1.00
+```
+
+`--dry-run` builds 3-frame panels and estimates cost with no API calls. A live run requires `--max-usd`. Original pack files are never modified.
+
 ## Next steps
 
 - Train a player detector natively at full-frame 1280 px to recover recall on small distant players.

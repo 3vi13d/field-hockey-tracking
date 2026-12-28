@@ -21,6 +21,9 @@ weights/
 data/
 runs/
 outputs/
+tools/label_tool/cache/
+tools/label_tool/backups/
+labels/
 *.pkl
 *.npy
 *.npz

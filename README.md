@@ -95,6 +95,25 @@ python src/hybrid_triage_sort.py /path/to/pack --video clip.mp4 --task task_b --
 
 `--dry-run` builds 3-frame panels and estimates cost with no API calls. A live run requires `--max-usd`. Original pack files are never modified.
 
+## Jersey naming, labelling and QA (optional)
+
+After tracking, `src/name_tracks.py` splits mixed-identity tracks, confirms two-digit and clean single-digit jersey reads, carries a name across a short break, and rejoins jump cuts that camera-pan compensation shows were not player motion. A name is drawn at most once per frame. Single-digit confirmation refuses a lone digit when the same piece also produced a two-digit read containing that digit (for example `14` read as `4`).
+
+```bash
+python src/name_tracks.py --tracks outputs/tracks_stitched.json --reads outputs/jersey_reads.json \
+    --roster roster.json --kit outputs/kit_scores.json --out outputs/named_tracks.json
+```
+
+`tools/label_tool/serve.py` is a local labelling page for segment and ball items. Paths, frame size and the team label are CLI arguments.
+
+```bash
+python tools/label_tool/serve.py --extract --video data/clip_q1.mp4 \
+    --segments data/segments.json --ball-frames data/ball_frames.json --tracks outputs/tracks_stitched.json
+python tools/label_tool/serve.py --segments data/segments.json --ball-frames data/ball_frames.json
+```
+
+`src/pre_delivery_qa_gate.py` checks a run before delivery. `src/scorecard.py` appends a row with columns `run, date, feature, metric, value_pct, numerator, denominator, basis` and writes a timestamped backup before each append. Overlay rendering can keep the source audio with `--keep-audio`.
+
 ## Next steps
 
 - Train a player detector natively at full-frame 1280 px to recover recall on small distant players.

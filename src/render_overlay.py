@@ -31,9 +31,9 @@ TEAMCOL = {
 }
 
 
-def format_badge_text(team, track_id, profile=None, show_team_suffix=False):
+def format_badge_text(team, track_id, profile=None, show_team_suffix=False, umpire_label=None):
     if team == "umpire":
-        return f"UMP #{track_id}"
+        return umpire_label if umpire_label else f"UMP #{track_id}"
     num = profile.get("jersey_number") if isinstance(profile, dict) else None
     name = profile.get("player_name") if isinstance(profile, dict) else None
     if team == "gk":
@@ -47,6 +47,27 @@ def format_badge_text(team, track_id, profile=None, show_team_suffix=False):
     if show_team_suffix and team in ("A", "B"):
         return f"#{track_id} {team}"
     return f"#{track_id}"
+
+
+_SIDE_GK = {"A": ("A_gk", "gk_A", "A_goalkeeper"), "B": ("B_gk", "gk_B", "B_goalkeeper")}
+
+
+def resolve_track_profile(track, team, profiles_map=None):
+    """Return the confirmed roster profile to draw on this box, or None."""
+    prof = None
+    if profiles_map is not None:
+        prof = profiles_map.get(str(track.get("profile_track_id", track["track_id"])))
+    if track.get("roster_profile"):
+        prof = track["roster_profile"]
+    if prof is not None and prof.get("team") is not None and prof.get("team") != team:
+        if team not in _SIDE_GK.get(prof.get("team"), ()):
+            prof = None
+    if prof is not None:
+        if not track.get("roster_confirmed"):
+            prof = None
+        elif track.get("confirmed_jersey") is not None and str(prof.get("jersey_number")) != str(track.get("confirmed_jersey")):
+            prof = None
+    return prof
 
 
 def compute_trail_segments(pts, current_frame, homography=None, max_trail_speed=85.0,
@@ -278,8 +299,8 @@ def main():
                 col = TEAMCOL.get(team, (245, 245, 245))
                 x1, y1, x2, y2 = [int(round(v)) for v in t["bbox"]]
                 cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
-                prof = profiles_map.get(str(t["track_id"])) if profiles_map is not None else None
-                badge(img, format_badge_text(team, t["track_id"], profile=prof, show_team_suffix=(profiles_map is not None)), x1, y1, col)
+                prof = resolve_track_profile(t, team, profiles_map)
+                badge(img, format_badge_text(team, t["track_id"], profile=prof, show_team_suffix=(profiles_map is not None), umpire_label=t.get("umpire_label")), x1, y1, col)
             if b:
                 bdet += 1
                 x, y = int(round(b["ball"][0])), int(round(b["ball"][1]))

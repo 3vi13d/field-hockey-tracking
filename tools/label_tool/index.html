@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Evaluation labelling</title>
+<style>
+  :root { --bg:#14171c; --panel:#1e232b; --line:#333b47; --fg:#e8ecf1; --mut:#9aa5b3; --acc:#4ea1ff; --ok:#3ecf8e; --warn:#ffb84d; --mag:#ff4dff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 -apple-system, Helvetica, Arial, sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0 10px 0 0; font-weight:600; }
+  .tab { padding:5px 12px; border:1px solid var(--line); border-radius:6px; cursor:pointer; background:#262c36; color:var(--fg); }
+  .tab.on { background:var(--acc); color:#06101c; border-color:var(--acc); font-weight:600; }
+  .prog { font-variant-numeric: tabular-nums; font-weight:600; }
+  .muted { color:var(--mut); }
+  #status { margin-left:auto; font-size:13px; }
+  #status.err { color:#ff6b6b; font-weight:600; }
+  #status.ok { color:var(--ok); }
+  main { display:grid; grid-template-columns: minmax(0, 1fr) 330px; gap:12px; padding:12px 14px; }
+  main > section { min-width:0; }
+  .crops.small img { height:230px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .crops { display:flex; gap:12px; justify-content:center; align-items:flex-start; }
+  .crop { text-align:center; }
+  .crop img { height:440px; max-width:100%; object-fit:contain; background:#000; border:2px solid var(--line); border-radius:4px; image-rendering:auto; }
+  .crop .cap { font-size:13px; color:var(--mut); margin-top:3px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+  button { background:#2b3340; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 10px; cursor:pointer; font-size:14px; }
+  button:hover { border-color:var(--acc); }
+  button.on { background:var(--acc); color:#06101c; border-color:var(--acc); font-weight:600; }
+  button.primary { background:var(--ok); color:#04150c; border-color:var(--ok); font-weight:600; }
+  .strip { display:flex; gap:6px; overflow-x:auto; padding:6px 0; }
+  .strip .th { text-align:center; cursor:pointer; flex:0 0 auto; }
+  .strip img { height:150px; border:2px solid var(--line); border-radius:3px; background:#000; }
+  .strip .th.cur img { border-color:var(--mag); }
+  .strip .cap { font-size:11px; color:var(--mut); }
+  #bigview { text-align:center; }
+  #bigview img { max-height:62vh; max-width:100%; background:#000; border:2px solid var(--line); }
+  h3 { margin:4px 0 6px; font-size:14px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .field { margin:10px 0; padding:8px; border:1px solid var(--line); border-radius:6px; }
+  .field.active { border-color:var(--acc); }
+  .field label.t { display:block; font-size:13px; color:var(--mut); margin-bottom:4px; }
+  #num { font-size:34px; font-weight:700; min-height:46px; letter-spacing:.05em; }
+  #num.unset { color:var(--mut); font-size:18px; font-weight:400; }
+  .yn button { min-width:64px; }
+  textarea { width:100%; background:#11151a; color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:6px; font:14px inherit; resize:vertical; }
+  kbd { background:#0d1014; border:1px solid #444e5c; border-bottom-width:2px; border-radius:4px; padding:0 5px; font:12px ui-monospace, Menlo, monospace; color:#dbe3ec; }
+  .keys { font-size:13px; color:var(--mut); }
+  .keys div { margin:3px 0; }
+  #ballwrap { position:relative; overflow:hidden; background:#000; border:2px solid var(--line); border-radius:4px; height:74vh; cursor:crosshair; }
+  #ballimg { position:absolute; left:0; top:0; transform-origin:0 0; user-select:none; -webkit-user-drag:none; }
+  #ballmark { position:absolute; width:26px; height:26px; margin:-13px 0 0 -13px; border:2px solid #ff3b3b; border-radius:50%; pointer-events:none; display:none; }
+  #ballmark::after { content:''; position:absolute; left:11px; top:11px; width:4px; height:4px; background:#ff3b3b; border-radius:50%; }
+  #loupe { position:absolute; right:8px; bottom:8px; width:200px; height:200px; border:2px solid var(--line); background:#000; overflow:hidden; pointer-events:none; display:none; }
+  #loupe canvas { width:200px; height:200px; image-rendering:pixelated; }
+  .msg { color:var(--warn); min-height:20px; font-size:14px; }
+  .saved { color:var(--ok); font-size:13px; }
+  .jumplist { max-height:160px; overflow:auto; display:flex; flex-wrap:wrap; gap:3px; }
+  .jumplist span { font-size:11px; padding:1px 4px; border:1px solid var(--line); border-radius:3px; cursor:pointer; color:var(--mut); }
+  .jumplist span.done { background:#1f4d38; color:#c9f5df; }
+  .jumplist span.cur { outline:2px solid var(--acc); }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Evaluation labelling</h1>
+  <button class="tab" id="tabSeg">Segments <span class="muted">(1)</span></button>
+  <button class="tab" id="tabBall">Ball <span class="muted">(2)</span></button>
+  <span class="prog" id="prog"></span>
+  <span class="muted" id="iteminfo"></span>
+  <span id="status"></span>
+</header>
+<main>
+  <section id="view"></section>
+  <aside>
+    <div class="panel" id="form"></div>
+    <div class="panel keys" id="keys" style="margin-top:10px"></div>
+    <div class="panel" style="margin-top:10px">
+      <h3>Jump to item</h3>
+      <div class="jumplist" id="jumplist"></div>
+    </div>
+  </aside>
+</main>
+<script>
+const FPS = 30000/1001;
+let M = null, L = {segment:{labels:{}}, ball:{labels:{}}};
+let mode = 'segment', idx = {segment:0, ball:0};
+let draft = null;           // current answers being edited
+let ctx = {open:false, role:1, pos:0, playing:null, seq:false};
+let ball = {pos:0, marker:false, zoom:1, cx:0, cy:0, pan:null};
+const $ = s => document.querySelector(s);
+function frameW(){ return (M && M.width) || 1920; }
+function frameH(){ return (M && M.height) || 1080; }
+
+function tc(f){ const t=f/FPS; const m=Math.floor(t/60), s=t-60*m; return String(m).padStart(2,'0')+':'+s.toFixed(2).padStart(5,'0'); }
+function items(){ return mode==='segment' ? M.segments : M.ball; }
+function cur(){ return items()[idx[mode]]; }
+function labels(){ return L[mode].labels; }
+function setStatus(t, cls){ const s=$('#status'); s.textContent=t; s.className=cls||''; }
+
+async function api(path, body){
+  const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+async function init(){
+  try {
+    M = await api('/api/manifest');
+    L = await api('/api/labels');
+  } catch(e){ setStatus('Load failed: '+e.message, 'err'); return; }
+  if(M.stale) setStatus('Warning: cache was built from a different evaluation set', 'err');
+  for(const k of ['segment','ball']){
+    const list = k==='segment' ? M.segments : M.ball;
+    const lv = L[k].last_viewed;
+    let i = lv ? list.findIndex(x=>x.id===lv) : -1;
+    if(i < 0){ i = list.findIndex(x=>!L[k].labels[x.id]); if(i<0) i=0; }
+    idx[k] = i;
+  }
+  // resume in the mode last viewed (latest position save), else the first mode with unlabelled items
+  const ts = k => L[k].last_viewed && L[k].updated_at ? Date.parse(L[k].updated_at) : 0;
+  if(ts('ball') > ts('segment')) mode='ball';
+  else if(!ts('segment') && !ts('ball') && M.segments.every(s=>L.segment.labels[s.id]) && M.ball.some(b=>!L.ball.labels[b.id])) mode='ball';
+  loadItem();
+}
+
+function loadItem(){
+  const it = cur();
+  const saved = labels()[it.id];
+  draft = saved ? JSON.parse(JSON.stringify(saved)) : (mode==='segment'
+    ? {shirt_number:null, unreadable:false, team_a_outfield:null, one_person:null, note:''}
+    : {status:null, x:null, y:null, note:''});
+  stopPlay();
+  ctx = {open:false, role:1, pos:0, playing:null, seq:false};
+  ball.pos = Math.max(0, it.frames ? it.frames.findIndex(f=>f.offset===0) : 0);
+  ball.marker = false; ball.zoom = 1; ball.cx = frameW()/2; ball.cy = frameH()/2;
+  render();
+  api('/api/position', {kind:mode, id:it.id}).catch(()=>{});
+}
+
+function progress(){
+  const list = items(); const n = list.filter(x=>labels()[x.id]).length;
+  $('#prog').textContent = n + '/' + list.length + ' labelled';
+  const it = cur();
+  $('#iteminfo').textContent = 'item ' + (idx[mode]+1) + ' of ' + list.length + '  ·  ' + it.id +
+    (mode==='segment' ? '  ·  ' + tc(it.start) + ' to ' + tc(it.end) + ' (f' + it.start + '-f' + it.end + ', ' + it.n_frames + ' frames)'
+                      : '  ·  ' + tc(it.frame) + ' (f' + it.frame + ')');
+  $('#tabSeg').classList.toggle('on', mode==='segment');
+  $('#tabBall').classList.toggle('on', mode==='ball');
+  const jl = $('#jumplist'); jl.innerHTML='';
+  list.forEach((x,i)=>{ const s=document.createElement('span'); s.textContent=i+1; if(labels()[x.id]) s.classList.add('done'); if(i===idx[mode]) s.classList.add('cur');
+    s.onclick=()=>{ idx[mode]=i; loadItem(); }; jl.appendChild(s); });
+}
+
+function render(){ progress(); if(mode==='segment') renderSeg(); else renderBall(); renderForm(); renderKeys(); }
+
+// ---------------- segments ----------------
+function renderSeg(){
+  const it = cur();
+  const v = $('#view');
+  let h = '<div class="panel"><div class="crops'+((ctx.open||ctx.playing)?' small':'')+'">';
+  it.keys.forEach((k,i)=>{
+    h += '<div class="crop"><img src="/cache/'+k.tight+'" alt="'+k.role+'"><div class="cap">'+k.role+' · '+tc(k.frame)+' · f'+k.frame+
+         (k.box_from_nearby_frame ? ' · <span style="color:var(--warn)">crop from nearest tracked frame</span>' : '')+'</div></div>';
+  });
+  h += '</div><div class="row"><button id="btnCtx">'+(ctx.open?'Hide':'More')+' context (C)</button>'+
+       '<button id="btnPlay">'+(ctx.playing?'Pause':'Play')+' segment (P)</button>'+
+       '<span class="muted">Magenta box = the player to label. No names are shown.</span></div>';
+  h += '<div id="ctxbox" class="'+(ctx.open||ctx.playing?'':'hidden')+'"></div></div>';
+  v.innerHTML = h;
+  $('#btnCtx').onclick = ()=>{ ctx.open=!ctx.open; if(!ctx.open) stopPlay(); renderSeg(); };
+  $('#btnPlay').onclick = togglePlay;
+  if(ctx.open || ctx.playing) renderCtx();
+}
+
+function ctxFrames(){
+  const it = cur();
+  if(ctx.seq) return it.seq.map(s=>({frame:s.frame, src:s.src, offset:null}));
+  const k = it.keys[ctx.role];
+  const arr = k.neigh.map(n=>({frame:n.frame, src:n.src, offset:n.offset}));
+  arr.push({frame:k.frame, src:k.wide, offset:0});
+  arr.sort((a,b)=>a.frame-b.frame);
+  return arr;
+}
+
+function renderCtx(){
+  const it = cur();
+  const fr = ctxFrames();
+  ctx.pos = Math.max(0, Math.min(fr.length-1, ctx.pos));
+  const f = fr[ctx.pos];
+  let h = '<div class="row">';
+  ['start','middle','end'].forEach((r,i)=>{ h += '<button data-role="'+i+'" class="'+(!ctx.seq && ctx.role===i?'on':'')+'">'+r+' ±1 s</button>'; });
+  h += '<button id="btnSeq" class="'+(ctx.seq?'on':'')+'">Whole segment</button>'+
+       '<button id="btnOv" class="'+(ctx.ov?'on':'')+'">Full frame (O)</button>'+
+       '<span class="muted">← → step frames'+(ctx.seq?' (every '+it.seq_step+' frames)':'')+'</span></div>';
+  if(ctx.ov) h += '<div id="bigview"><img src="/cache/'+it.overview+'"><div class="muted">middle frame f'+it.overview_frame+'</div></div>';
+  else h += '<div id="bigview"><img src="/cache/'+f.src+'"><div class="muted">f'+f.frame+' · '+tc(f.frame)+(f.offset!==null?' · '+(f.offset>0?'+':'')+f.offset+' frames':'')+'</div></div>';
+  h += '<div class="strip">';
+  fr.forEach((x,i)=>{ h += '<div class="th '+(i===ctx.pos&&!ctx.ov?'cur':'')+'" data-i="'+i+'"><img loading="lazy" src="/cache/'+x.src+'"><div class="cap">f'+x.frame+'</div></div>'; });
+  h += '</div>';
+  const box = $('#ctxbox'); box.classList.remove('hidden'); box.innerHTML = h;
+  box.querySelectorAll('[data-role]').forEach(b=>b.onclick=()=>{ ctx.role=+b.dataset.role; ctx.seq=false; ctx.ov=false; ctx.pos = ctxFrames().findIndex(x=>x.offset===0); renderCtx(); });
+  $('#btnSeq').onclick=()=>{ ctx.seq=!ctx.seq; ctx.ov=false; ctx.pos=0; renderCtx(); };
+  $('#btnOv').onclick=()=>{ ctx.ov=!ctx.ov; renderCtx(); };
+  box.querySelectorAll('.th').forEach(t=>t.onclick=()=>{ ctx.pos=+t.dataset.i; ctx.ov=false; renderCtx(); });
+}
+
+function togglePlay(){
+  if(ctx.playing){ stopPlay(); renderSeg(); return; }
+  ctx.open = true; ctx.seq = true; ctx.ov=false; ctx.pos = 0;
+  renderSeg();
+  ctx.playing = setInterval(()=>{ const fr=ctxFrames(); ctx.pos = (ctx.pos+1) % fr.length; renderCtx(); }, 1000/12);
+  $('#btnPlay').textContent = 'Pause segment (P)';
+}
+function stopPlay(){ if(ctx.playing){ clearInterval(ctx.playing); ctx.playing=null; } }
+
+// ---------------- ball ----------------
+function renderBall(){
+  const it = cur();
+  const v = $('#view');
+  v.innerHTML = '<div class="panel"><div id="ballwrap"><img id="ballimg" draggable="false"><div id="ballmark"></div>'+
+    '<div id="loupe"><canvas width="100" height="100"></canvas></div></div>'+
+    '<div class="row"><button id="bPrev">◀ (←)</button><span id="bframe" class="prog"></span><button id="bNext">(→) ▶</button>'+
+    '<button id="bMark">Show pipeline marker (M): off</button>'+
+    '<button id="bZoomIn">Zoom + (Z)</button><button id="bZoomOut">Zoom − (X)</button><button id="bReset">Fit (0)</button>'+
+    '<span class="muted">Click the ball on any neighbouring frame. Shift+drag or right-drag to pan when zoomed. Scroll to zoom.</span></div>'+
+    '<div class="strip" id="bstrip"></div></div>';
+  $('#bPrev').onclick=()=>stepFrame(-1);
+  $('#bNext').onclick=()=>stepFrame(1);
+  $('#bMark').onclick=toggleMarker;
+  $('#bZoomIn').onclick=()=>setZoom(ball.zoom*1.6);
+  $('#bZoomOut').onclick=()=>setZoom(ball.zoom/1.6);
+  $('#bReset').onclick=()=>{ ball.zoom=1; ball.cx=frameW()/2; ball.cy=frameH()/2; placeBall(); };
+  const wrap = $('#ballwrap'), img = $('#ballimg');
+  img.onload = placeBall;
+  wrap.addEventListener('wheel', e=>{ e.preventDefault(); setZoom(ball.zoom*(e.deltaY<0?1.2:1/1.2), e); }, {passive:false});
+  wrap.addEventListener('contextmenu', e=>e.preventDefault());
+  wrap.addEventListener('mousedown', e=>{
+    if(e.button===2 || e.button===1 || e.shiftKey){ ball.pan={x:e.clientX, y:e.clientY, cx:ball.cx, cy:ball.cy}; e.preventDefault(); }
+    else ball.down={x:e.clientX, y:e.clientY};
+  });
+  window.addEventListener('mousemove', e=>{
+    if(ball.pan && mode==='ball'){ const r=scale(); ball.cx = ball.pan.cx - (e.clientX-ball.pan.x)/r; ball.cy = ball.pan.cy - (e.clientY-ball.pan.y)/r; placeBall(); }
+  });
+  window.addEventListener('mouseup', e=>{
+    if(ball.pan){ ball.pan=null; return; }
+    if(mode!=='ball' || !ball.down) return;
+    const moved = Math.hypot(e.clientX-ball.down.x, e.clientY-ball.down.y); ball.down=null;
+    if(moved > 4 || !$('#ballwrap').contains(e.target)) return;
+    const p = toImage(e.clientX, e.clientY);
+    if(p.x<0 || p.y<0 || p.x>frameW() || p.y>frameH()) return;
+    draft.status='visible'; draft.x=Math.round(p.x*10)/10; draft.y=Math.round(p.y*10)/10;
+    placeBall(); renderForm();
+  });
+  wrap.addEventListener('mousemove', e=>loupe(e));
+  wrap.addEventListener('mouseleave', ()=>{ const l=$('#loupe'); if(l) l.style.display='none'; });
+  updateBallImg();
+  const st = $('#bstrip');
+  it.frames.forEach((f,i)=>{ const d=document.createElement('div'); d.className='th'+(i===ball.pos?' cur':'');
+    d.innerHTML='<img loading="lazy" src="/cache/'+f.src+'" style="height:80px"><div class="cap">'+(f.offset>0?'+':'')+f.offset+'</div>';
+    d.onclick=()=>{ ball.pos=i; updateBallImg(); }; st.appendChild(d); });
+}
+
+function updateBallImg(){
+  const it = cur(); const f = it.frames[ball.pos];
+  const img = $('#ballimg'); if(!img) return;
+  img.src = '/cache/' + (ball.marker ? f.marker_src : f.src);
+  const bf = $('#bframe'); if(bf) bf.textContent = 'f'+f.frame+' · '+tc(f.frame)+' · '+(f.offset===0?'target frame':(f.offset>0?'+':'')+f.offset+' from target');
+  const bm = $('#bMark'); if(bm){ bm.textContent = 'Show pipeline marker (M): ' + (ball.marker?'on':'off'); bm.classList.toggle('on', ball.marker); }
+  document.querySelectorAll('#bstrip .th').forEach((t,i)=>t.classList.toggle('cur', i===ball.pos));
+  placeBall();
+}
+function scale(){ const w=$('#ballwrap'); const fit = Math.min(w.clientWidth/frameW(), w.clientHeight/frameH()); return fit*ball.zoom; }
+function placeBall(){
+  const w=$('#ballwrap'), img=$('#ballimg'); if(!w || !img) return;
+  const r = scale();
+  img.style.width = (frameW()*r)+'px'; img.style.height=(frameH()*r)+'px';
+  let ox = w.clientWidth/2 - ball.cx*r, oy = w.clientHeight/2 - ball.cy*r;
+  if (frameW()*r <= w.clientWidth) ox = (w.clientWidth - frameW()*r)/2;
+  if (frameH()*r <= w.clientHeight) oy = (w.clientHeight - frameH()*r)/2;
+  img.style.left = ox+'px'; img.style.top = oy+'px';
+  const m = $('#ballmark');
+  if(draft && draft.status==='visible' && draft.x!=null){ m.style.display='block'; m.style.left=(ox+draft.x*r)+'px'; m.style.top=(oy+draft.y*r)+'px'; }
+  else m.style.display='none';
+}
+function toImage(cx, cy){ const w=$('#ballwrap'); const rc=w.getBoundingClientRect(); const r=scale();
+  return {x: ball.cx + (cx-rc.left - w.clientLeft - w.clientWidth/2)/r, y: ball.cy + (cy-rc.top - w.clientTop - w.clientHeight/2)/r}; }
+function setZoom(z, e){ z = Math.max(1, Math.min(10, z));
+  if(e){ const p = toImage(e.clientX, e.clientY); ball.zoom=z; const q = toImage(e.clientX, e.clientY); ball.cx += p.x-q.x; ball.cy += p.y-q.y; }
+  else ball.zoom=z;
+  if(ball.zoom===1){ ball.cx=frameW()/2; ball.cy=frameH()/2; }
+  placeBall(); }
+function loupe(e){
+  const l=$('#loupe'), img=$('#ballimg'); if(!l || !img.naturalWidth) return;
+  const p = toImage(e.clientX, e.clientY);
+  if(p.x<0||p.y<0||p.x>frameW()||p.y>frameH()){ l.style.display='none'; return; }
+  l.style.display='block';
+  const c=l.querySelector('canvas'), g=c.getContext('2d');
+  g.imageSmoothingEnabled=false; g.clearRect(0,0,100,100);
+  g.drawImage(img, p.x-25, p.y-25, 50, 50, 0, 0, 100, 100);
+  g.strokeStyle='#ff3b3b'; g.beginPath(); g.moveTo(50,40); g.lineTo(50,47); g.moveTo(50,53); g.lineTo(50,60); g.moveTo(40,50); g.lineTo(47,50); g.moveTo(53,50); g.lineTo(60,50); g.stroke();
+}
+function toggleMarker(){ ball.marker=!ball.marker; updateBallImg(); }
+function stepFrame(d){
+  if(mode==='ball'){ const n=cur().frames.length; ball.pos=Math.max(0, Math.min(n-1, ball.pos+d)); updateBallImg(); }
+  else if(ctx.open){ const fr=ctxFrames(); ctx.pos=Math.max(0, Math.min(fr.length-1, ctx.pos+d)); ctx.ov=false; renderCtx(); }
+}
+
+// ---------------- form ----------------
+function yn(val, yes, no){ return '<span class="yn"><button data-k="'+yes+'" class="'+(val===true?'on':'')+'">Yes ('+yes.toUpperCase()+')</button> <button data-k="'+no+'" class="'+(val===false?'on':'')+'">No ('+no.toUpperCase()+')</button></span>'; }
+
+function renderForm(){
+  const f = $('#form');
+  const saved = labels()[cur().id];
+  if(mode==='segment'){
+    const numTxt = draft.unreadable ? 'Unreadable' : (draft.shirt_number ? draft.shirt_number : 'type the number');
+    f.innerHTML = '<h3>Segment label</h3>' + (saved?'<div class="saved">Saved '+saved.labelled_at+'. Edit and press Enter to update.</div>':'') +
+      '<div class="field"><label class="t">Shirt number (digit keys) or unreadable (U)</label><div id="num" class="'+(draft.unreadable||draft.shirt_number?'':'unset')+'">'+numTxt+'</div></div>'+
+      '<div class="field"><label class="t">'+(M.team_label||'Team A')+' outfield player?</label>'+yn(draft.team_a_outfield,'y','n')+'</div>'+
+      '<div class="field"><label class="t">One person throughout the segment?</label>'+yn(draft.one_person,'s','d')+'</div>'+
+      '<div class="field"><label class="t">Note (optional)</label><textarea id="note" rows="2">'+esc(draft.note||'')+'</textarea></div>'+
+      '<div class="msg" id="msg"></div>'+
+      '<div class="row"><button class="primary" id="btnSave">Save &amp; next (Enter)</button><button id="btnBack">Back (B)</button>'+
+      (saved?'<button id="btnClear">Clear label</button>':'')+'</div>';
+    f.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>handleKey(b.dataset.k));
+  } else {
+    const st = draft.status;
+    const names = {visible:'Ball clicked', not_visible:'Not visible', occluded:'Occluded', off_frame:'Off-frame'};
+    f.innerHTML = '<h3>Ball label</h3>' + (saved?'<div class="saved">Saved '+saved.labelled_at+'. Edit and press Enter to update.</div>':'') +
+      '<div class="field"><label class="t">Ball</label><div id="num" class="'+(st?'':'unset')+'">'+(st? names[st] + (st==='visible'?' at ('+draft.x+', '+draft.y+') px':''):'click the ball, or choose a state')+'</div>'+
+      '<div class="row"><button data-st="not_visible" class="'+(st==='not_visible'?'on':'')+'">Not visible (N)</button>'+
+      '<button data-st="occluded" class="'+(st==='occluded'?'on':'')+'">Occluded (O)</button>'+
+      '<button data-st="off_frame" class="'+(st==='off_frame'?'on':'')+'">Off-frame (F)</button></div></div>'+
+      '<div class="field"><label class="t">Note (optional)</label><textarea id="note" rows="2">'+esc(draft.note||'')+'</textarea></div>'+
+      '<div class="msg" id="msg"></div>'+
+      '<div class="row"><button class="primary" id="btnSave">Save &amp; next (Enter)</button><button id="btnBack">Back (B)</button>'+
+      (saved?'<button id="btnClear">Clear label</button>':'')+'</div>';
+    f.querySelectorAll('[data-st]').forEach(b=>b.onclick=()=>{ draft.status=b.dataset.st; draft.x=null; draft.y=null; placeBall(); renderForm(); });
+  }
+  $('#btnSave').onclick=saveNext;
+  $('#btnBack').onclick=goBack;
+  const c=$('#btnClear'); if(c) c.onclick=clearLabel;
+  $('#note').oninput = e=>{ draft.note = e.target.value; };
+}
+function esc(s){ return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function renderKeys(){
+  const k = $('#keys');
+  if(mode==='segment') k.innerHTML = '<h3>Shortcuts</h3>'+
+    '<div><kbd>0</kbd>-<kbd>9</kbd> shirt number &nbsp; <kbd>U</kbd> unreadable</div>'+
+    '<div><kbd>Backspace</kbd> delete last digit (goes back when the number is empty)</div>'+
+    '<div>'+(M.team_label||'Team A')+' outfield: <kbd>Y</kbd> yes, <kbd>N</kbd> no</div>'+
+    '<div>One person throughout: <kbd>S</kbd> yes, <kbd>D</kbd> no</div>'+
+    '<div><kbd>Enter</kbd> save &amp; next &nbsp; <kbd>B</kbd> back</div>'+
+    '<div><kbd>C</kbd> more context &nbsp; <kbd>P</kbd> play segment &nbsp; <kbd>O</kbd> full frame</div>'+
+    '<div><kbd>←</kbd> <kbd>→</kbd> step context frames</div>'+
+    '<div><kbd>Shift</kbd>+<kbd>M</kbd> switch between Segments and Ball</div>';
+  else k.innerHTML = '<h3>Shortcuts</h3>'+
+    '<div>Click the ball to mark its position</div>'+
+    '<div><kbd>N</kbd> not visible &nbsp; <kbd>O</kbd> occluded &nbsp; <kbd>F</kbd> off-frame</div>'+
+    '<div><kbd>←</kbd> <kbd>→</kbd> neighbouring frames</div>'+
+    '<div><kbd>M</kbd> show/hide pipeline marker (off by default)</div>'+
+    '<div><kbd>Z</kbd> zoom in &nbsp; <kbd>X</kbd> zoom out &nbsp; <kbd>0</kbd> fit</div>'+
+    '<div><kbd>Enter</kbd> save &amp; next &nbsp; <kbd>B</kbd> or <kbd>Backspace</kbd> back</div>'+
+    '<div><kbd>Shift</kbd>+<kbd>M</kbd> switch mode</div>';
+}
+
+// ---------------- actions ----------------
+function problem(){
+  if(mode==='segment'){
+    if(!draft.unreadable && !draft.shirt_number) return 'Enter the shirt number or press U for unreadable.';
+    if(draft.team_a_outfield===null) return 'Answer: '+(M.team_label||'Team A')+' outfield player? (Y/N)';
+    if(draft.one_person===null) return 'Answer: one person throughout? (S/D)';
+  } else {
+    if(!draft.status) return 'Click the ball, or press N, O or F.';
+  }
+  return null;
+}
+
+async function saveNext(){
+  const p = problem();
+  if(p){ $('#msg').textContent = p; return; }
+  const it = cur();
+  const lab = mode==='segment'
+    ? {shirt_number: draft.unreadable?null:draft.shirt_number, unreadable: !!draft.unreadable, team_a_outfield: draft.team_a_outfield, one_person: draft.one_person, note: draft.note||''}
+    : {status: draft.status, x: draft.x, y: draft.y, note: draft.note||''};
+  try {
+    const r = await api('/api/label', {kind:mode, id:it.id, label:lab});
+    L[mode] = r.doc;
+    setStatus('Saved ' + it.id, 'ok');
+  } catch(e){ setStatus('Save failed: ' + e.message, 'err'); return; }
+  const list = items();
+  // next unlabelled after current, else next item
+  let n = -1;
+  for(let i=idx[mode]+1;i<list.length;i++) if(!labels()[list[i].id]){ n=i; break; }
+  if(n<0 && idx[mode]+1 < list.length) n = idx[mode]+1;
+  if(n<0){ const u = list.findIndex(x=>!labels()[x.id]); n = u>=0 ? u : idx[mode]; if(u<0) setStatus('Saved ' + it.id + '. All ' + list.length + ' ' + mode + ' items are labelled.', 'ok'); }
+  idx[mode] = n;
+  loadItem();
+}
+
+function goBack(){
+  if(idx[mode] > 0){ idx[mode]--; loadItem(); }
+}
+async function clearLabel(){
+  const it = cur();
+  try { const r = await api('/api/label', {kind:mode, id:it.id, delete:true}); L[mode]=r.doc; setStatus('Cleared '+it.id, 'ok'); loadItem(); }
+  catch(e){ setStatus('Clear failed: '+e.message, 'err'); }
+}
+function switchMode(m){ if(m===mode) return; mode=m; loadItem(); }
+
+function handleKey(k){
+  if(mode==='segment'){
+    if(/^[0-9]$/.test(k)){ let s = draft.unreadable ? '' : (draft.shirt_number||''); if(s.length<3) s += k; draft.shirt_number = s; draft.unreadable=false; renderForm(); return; }
+    if(k==='backspace'){ if(draft.shirt_number){ draft.shirt_number = draft.shirt_number.slice(0,-1) || null; renderForm(); } else goBack(); return; }
+    if(k==='u'){ draft.unreadable=true; draft.shirt_number=null; renderForm(); return; }
+    if(k==='y'){ draft.team_a_outfield=true; renderForm(); return; }
+    if(k==='n'){ draft.team_a_outfield=false; renderForm(); return; }
+    if(k==='s'){ draft.one_person=true; renderForm(); return; }
+    if(k==='d'){ draft.one_person=false; renderForm(); return; }
+    if(k==='c'){ ctx.open=!ctx.open; if(!ctx.open) stopPlay(); renderSeg(); return; }
+    if(k==='p'){ togglePlay(); return; }
+    if(k==='o'){ ctx.open=true; ctx.ov=!ctx.ov; renderSeg(); return; }
+  } else {
+    if(k==='n' || k==='o' || k==='f'){ draft.status = {n:'not_visible', o:'occluded', f:'off_frame'}[k]; draft.x=null; draft.y=null; placeBall(); renderForm(); return; }
+    if(k==='m'){ toggleMarker(); return; }
+    if(k==='z'){ setZoom(ball.zoom*1.6); return; }
+    if(k==='x'){ setZoom(ball.zoom/1.6); return; }
+    if(k==='0'){ ball.zoom=1; ball.cx=frameW()/2; ball.cy=frameH()/2; placeBall(); return; }
+    if(k==='backspace'){ goBack(); return; }
+  }
+  if(k==='b'){ goBack(); return; }
+}
+
+document.addEventListener('keydown', e=>{
+  if(!M) return;
+  const t = e.target;
+  if(e.key==='Enter' && t && t.tagName==='TEXTAREA'){ e.preventDefault(); t.blur(); saveNext(); return; }
+  if(t && (t.tagName==='TEXTAREA' || t.tagName==='INPUT')){ if(e.key==='Escape') t.blur(); return; }
+  if(e.metaKey || e.ctrlKey || e.altKey) return;
+  if(e.key==='Enter'){ e.preventDefault(); saveNext(); return; }
+  if(e.key==='ArrowLeft'){ e.preventDefault(); stepFrame(-1); return; }
+  if(e.key==='ArrowRight'){ e.preventDefault(); stepFrame(1); return; }
+  if(e.key==='M' && e.shiftKey){ switchMode(mode==='segment'?'ball':'segment'); return; }
+  if(e.key==='Backspace'){ e.preventDefault(); handleKey('backspace'); return; }
+  if(e.key.length===1) handleKey(e.key.toLowerCase());
+});
+$('#tabSeg').onclick=()=>switchMode('segment');
+$('#tabBall').onclick=()=>switchMode('ball');
+window.addEventListener('resize', ()=>{ if(mode==='ball') placeBall(); });
+init();
+</script>
+</body>
+</html>

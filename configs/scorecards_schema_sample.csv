@@ -1,0 +1,5 @@
+run,date,feature,metric,value_pct,numerator,denominator,basis
+v3,2026-12-27,ball,precision,93.2,41,44,ground_truth
+v3,2026-12-27,ball,recall,52.6,41,78,ground_truth
+v3,2026-12-27,ball,coverage,47.2,15052,31905,internal
+v3,2026-12-27,ball,stationary_ball_recall,4.3,13,302,ground_truth

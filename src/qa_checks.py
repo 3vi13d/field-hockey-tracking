@@ -308,8 +308,8 @@ def check_propagated_name_conflict(tracks, reads=None, roster=None):
     """FAIL if a propagated name disagrees with a clear jersey read earlier or later on the same track."""
     bad = []
     if reads is None:
-        return dict(status="PASS", conflicts=0, note="no reads supplied",
-                    rule="FAIL if a propagated name conflicts with a clear jersey read on the same track")
+        return dict(status="FAIL", conflicts=0, note="reads file missing: cannot check propagated names against jersey reads",
+                    rule="FAIL if a propagated name conflicts with a clear jersey read on the same track, or if the reads file is missing")
     by_track = {}
     for k, v in reads.items():
         fi, tid = str(k).split(":")

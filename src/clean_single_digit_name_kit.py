@@ -118,6 +118,54 @@ def kit_split_frames(piece, digit, reads, frame_kit, n, required, model=None):
     return blocked, parts
 
 
+def crossing_split_frames(piece, digit, reads, overlap, n, kit_parts=()):
+    """Keep digit support from carrying across a dropout inside a sustained overlap.
+
+    A sustained overlap is at least n overlapping frames, joined across gaps no longer than
+    SUBPIECE_GAP. When the track drops out for longer than SUBPIECE_GAP at the end of such an
+    overlap, identities may have swapped, so each side is judged on its own reads."""
+    if not overlap:
+        return set()
+    frames = sorted(piece['frames'])
+    dropouts = {a: b for a, b in zip(frames, frames[1:]) if b - a > SUBPIECE_GAP}
+    if not dropouts:
+        return set()
+    runs = []
+    for fi in overlap:
+        if runs and fi - runs[-1][-1] <= SUBPIECE_GAP:
+            runs[-1].append(fi)
+        else:
+            runs.append([fi])
+    cuts = []
+    for run in runs:
+        if len(run) >= n:
+            cuts += [b for a, b in dropouts.items() if run[0] <= a <= run[-1]]
+    if not cuts:
+        return set()
+    cuts.sort()
+    blocked = set()
+    for state, part in kit_parts or [('team_a', frames)]:
+        if state != 'team_a':
+            continue
+        sides = [[]]
+        k = 0
+        for fi in part:
+            while k < len(cuts) and cuts[k] <= fi:
+                if sides[-1]:
+                    sides.append([])
+                k += 1
+            sides[-1].append(fi)
+        if len(sides) < 2:
+            continue
+        for side in sides:
+            fs = set(side)
+            local = [str(r['digit']) for r in reads if r['frame'] in fs]
+            matching = sum(d == str(digit) for d in local)
+            if len(local) - matching > matching:
+                blocked.update(side)
+    return blocked
+
+
 def _signal(sig, key, legacy):
     """Read a signal cache field, accepting the key used by older local caches."""
     return sig[key] if key in sig else sig[legacy]
@@ -214,6 +262,8 @@ def _run():
         kit_blocked, kit_parts = kit_split_frames(
             piece, digit, reads_by_piece[piece_i], team['frame_kit'],
             n_switch, required_team, appearance_model)
+        kit_blocked = kit_blocked | crossing_split_frames(
+            piece, digit, reads_by_piece[piece_i], team.get('overlap'), n_switch, kit_parts)
         blocked = blocked | kit_blocked
         for fi in kit_blocked:
             keyf = (fi, piece['tid'])

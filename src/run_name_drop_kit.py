@@ -151,7 +151,12 @@ def inline_kit_data(wg, root, run, config):
             if "rows" not in inputs:
                 with old_np(path) as z:
                     inputs["rows"] = z["rows"]
-            return Bands(rows=inputs["rows"])
+                    if "overlap" in z.files:
+                        inputs["overlap"] = z["overlap"]
+            bands = Bands(rows=inputs["rows"])
+            if "overlap" in inputs:
+                bands["overlap"] = inputs["overlap"]
+            return bands
         return old_np(path, *args, **kwargs)
 
     def open_shared(path, mode="r", *args, **kwargs):
@@ -180,13 +185,14 @@ def inline_kit_data(wg, root, run, config):
         if os.path.basename(str(path)) == "v6_1k_drawn.pkl":
             with np_load(bands_path) as z:
                 rows = z["rows"]
+                overlap = z.get("overlap")
             with open_shared(model_path) as f:
                 model = json.load(f)
             model = inputs.setdefault("model", model)
             with old_open(os.path.join(root, "v6_8", "work", "signal_cache.pkl"), "rb") as f:
                 signal = old_load(f)
             relevant = {int(k) for k in signal}
-            pieces = prep.build_team_lookup(obj, rows, model, config, relevant)
+            pieces = prep.build_team_lookup(obj, rows, model, config, relevant, overlap)
             path_lookup = runtime["team_lookup"]
             prep.SHARED.update(lookup_path=os.path.abspath(path_lookup),
                                lookup=dict(pieces=pieces, appearance_model=model))

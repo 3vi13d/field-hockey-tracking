@@ -5,10 +5,10 @@ Usage:
       --bands BANDS_NPZ --cluster-model MODEL_JSON --kit-drawn KIT_DRAWN_PKL \
       [--kit-gate lookup_gate.py] [--run-dir DIR]
 
-All input paths are given on the command line. --kit-gate defaults to the v6.16d
-kit lookup shipped next to this script (src/lookup_gate.py). Its piece decisions
-mark boxes whose kit decision rejected team A; those boxes are never used as a
-carry target.
+All input paths are given on the command line. By default the v6.16d kit lookup
+decisions are computed by src/kit_block_fast.py. --kit-gate runs a custom kit lookup
+script instead. Its piece decisions mark boxes whose kit decision rejected team A;
+those boxes are never used as a carry target.
 """
 import argparse
 import os, sys, json, pickle, time, types
@@ -26,8 +26,8 @@ def parse_args(argv=None):
     ap.add_argument("--bands", required=True, help="kit band rows saved by the offline pass (npz)")
     ap.add_argument("--cluster-model", required=True, help="saved shirt and sock cluster model (json)")
     ap.add_argument("--kit-drawn", required=True, help="drawn output with piece_of, used for the kit piece decisions")
-    ap.add_argument("--kit-gate", default=os.path.join(HERE, "lookup_gate.py"),
-                    help="v6.16d kit lookup script (default: src/lookup_gate.py)")
+    ap.add_argument("--kit-gate", default=None,
+                    help="custom v6.16d kit lookup script (default: the fast built-in lookup)")
     ap.add_argument("--run-dir", default=None)
     return ap.parse_args(argv)
 
@@ -48,6 +48,9 @@ def load(p):
 
 def kit_blocked(D, gate, bands, model, kit_drawn):
     """Apply the existing v6.16d kit decisions, including to previously unnamed pieces."""
+    if gate is None:
+        import kit_block_fast
+        return kit_block_fast.kit_blocked(D, bands, model, kit_drawn)
     if not os.path.isfile(gate):
         raise FileNotFoundError(f"kit lookup script missing: {gate}")
     with open(gate) as f:

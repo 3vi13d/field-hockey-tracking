@@ -388,8 +388,11 @@ def regression_check(game_id, game, root, drawn_path, tracks_path, base_drawn_pa
     if err:
         return fail(f"base tracks {err}", rule=rule)
 
+    scorer_version = reg.get("scorer_version", 1)
+    if scorer_version not in (1, 2):
+        return fail(f"unknown regression scorer_version: {scorer_version}", rule=rule)
+    drc = importlib.import_module("regression_cases_v2" if scorer_version == 2 else "regression_cases")
     if reg["kind"] == "game_b_cases":
-        import regression_cases as drc
         cp = cases_path or str(HERE.parent / reg["cases"])
         if not os.path.isfile(cp):
             return fail(f"regression cases missing: {cp}", rule=rule)
@@ -408,7 +411,6 @@ def regression_check(game_id, game, root, drawn_path, tracks_path, base_drawn_pa
 
     extra_path = reg.get("extra_cases")
     if extra_path:
-        import regression_cases as drc
         ep = HERE.parent / extra_path
         extra, err = _read_json(str(ep))
         if err or not isinstance(extra, dict) or not extra.get("cases"):

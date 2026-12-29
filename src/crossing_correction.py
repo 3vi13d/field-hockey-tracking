@@ -1085,6 +1085,7 @@ def correct(D, cache, reads, roster, mode="both", single=None, carry_links=None)
         return (-_support(tid, seg, reads, name) if name is not None else 0, ni)
 
     blocked = 0
+    holder_reads = {}
     for ni, tid, seg, name, i in sorted(changed_segments, key=priority):
         names[ni] = name
         if name is None:
@@ -1123,15 +1124,20 @@ def correct(D, cache, reads, roster, mode="both", single=None, carry_links=None)
                 moved = False
                 if hp is not None and support.get(ni, {}).get(name, 0) >= READ_MIN:
                     hs = pieces[hp]
-                    h_other = 0
-                    h_same = 0
-                    for g in hs["frames"]:
-                        for txt, cf in (reads.get(f"{g}:{holder}") or {}).get("reads", []):
-                            if cf >= READ_CONF and str(txt).isdigit() and len(str(txt)) == 2:
-                                if str(txt) == name:
-                                    h_same += 1
-                                else:
-                                    h_other += 1
+                    hk = (hp, holder, name)
+                    counts = holder_reads.get(hk)
+                    if counts is None:
+                        h_other = 0
+                        h_same = 0
+                        for g in hs["frames"]:
+                            for txt, cf in (reads.get(f"{g}:{holder}") or {}).get("reads", []):
+                                if cf >= READ_CONF and str(txt).isdigit() and len(str(txt)) == 2:
+                                    if str(txt) == name:
+                                        h_same += 1
+                                    else:
+                                        h_other += 1
+                        counts = holder_reads[hk] = (h_other, h_same)
+                    h_other, h_same = counts
                     if h_other >= READ_MIN and h_same == 0:
                         for t in clash:
                             drawn[(f, t)] = None

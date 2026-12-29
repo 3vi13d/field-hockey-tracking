@@ -3,7 +3,8 @@
 
 A piece is eligible when pipeline signals say it holds one team-A player:
 high detection confidence, consistent kit colour, few overlaps, and no internal
-identity split. Single-digit confirmation uses a cache of those signals so the
+identity split. When a per-game team lookup is supplied, both shirt and socks
+must confirm the team; this replaces the fixed white-fraction check. Single-digit confirmation uses a cache of those signals so the
 apply step does not rescan tracks.
 
 Partial-read guard: a lone digit is never confirmed when the same piece also
@@ -62,7 +63,11 @@ def clean(sig):
         reasons.append("low detection confidence")
     if sig["kit_med"] is None or sig["kit_med"] < KIT_MIN:
         reasons.append("kit not consistent")
-    if sig["frac_white"] is not None and sig["frac_white"] > WHITE_FRAC_MAX:
+    if "team_check" in sig:
+        check = sig["team_check"]
+        if check.get("shirt") != check["team"] or check.get("sock") != check["team"]:
+            reasons.append("shirt and socks not both confirmed for team")
+    elif sig["frac_white"] is not None and sig["frac_white"] > WHITE_FRAC_MAX:
         reasons.append("kit white fraction high")
     if sig["n_other"] > N_OTHER_MAX:
         reasons.append("overlaps many other players")
@@ -202,9 +207,19 @@ def build_signal_cache(pieces, names, tracks, reads, kit=None, split_log=None, t
     return cache
 
 
-def apply_single_digit(drawn, pieces, names, cache, roster=None):
+def apply_single_digit(drawn, pieces, names, cache, roster=None, team_lookup=None, team="A"):
     """Draw a clean single-digit name on unnamed boxes. Existing labels are never changed."""
     roster = roster_numbers(roster) if roster is not None else None
+    if team_lookup is not None:
+        checked = {}
+        for key, sig in cache.items():
+            piece = pieces[int(key)]
+            entry = team_lookup.get(str(key)) or {}
+            if entry and (entry.get("tid"), entry.get("start"), entry.get("end")) != (
+                    piece["tid"], piece["start"], piece["end"]):
+                raise ValueError("team lookup does not match piece " + str(key))
+            checked[key] = dict(sig, team_check=dict(shirt=entry.get("shirt"), sock=entry.get("sock"), team=team))
+        cache = checked
     drawn = dict(drawn)
     by_frame = defaultdict(set)
     for (fi, tid), v in drawn.items():
@@ -257,7 +272,7 @@ def apply_single_digit(drawn, pieces, names, cache, roster=None):
     return drawn, names, named, rejected
 
 
-def confirm_single_digits(split_result, tracks, reads, kit=None, roster=None, team="A", cache=None):
+def confirm_single_digits(split_result, tracks, reads, kit=None, roster=None, team="A", cache=None, team_lookup=None):
     names = dict(split_result["names"])
     if cache is None:
         cache = build_signal_cache(
@@ -266,6 +281,7 @@ def confirm_single_digits(split_result, tracks, reads, kit=None, roster=None, te
         )
     drawn, names, named, rejected = apply_single_digit(
         split_result["drawn"], split_result["pieces"], names, cache, roster=roster,
+        team_lookup=team_lookup, team=team,
     )
     out = dict(split_result)
     out["drawn"] = drawn
@@ -284,6 +300,9 @@ def main():
     ap.add_argument("--kit", default=None)
     ap.add_argument("--roster", default=None)
     ap.add_argument("--cache", default=None, help="optional signal cache JSON to read or write")
+    ap.add_argument("--team-lookup", default=None,
+                    help='JSON {"pieces": {"<index>": {"tid", "start", "end", "shirt", "sock"}}} from the offline team gate')
+    ap.add_argument("--team", default="A")
     ap.add_argument("--out", required=True)
     ap.add_argument("--overwrite", action="store_true",
                     help="allow replacing an existing --out file; the old file is backed up first")
@@ -307,7 +326,9 @@ def main():
         except FileNotFoundError:
             cache = None
     split_result = dict(pieces=pieces, names=names, drawn=drawn, split_log=pieces_doc.get("split_log") or [])
-    result = confirm_single_digits(split_result, tracks, reads, kit=kit, roster=roster, cache=cache)
+    team_lookup = json.load(open(a.team_lookup))["pieces"] if a.team_lookup else None
+    result = confirm_single_digits(split_result, tracks, reads, kit=kit, roster=roster, team=a.team,
+                                   cache=cache, team_lookup=team_lookup)
     if a.cache:
         safe_output.check_write(a.cache, a.overwrite)
         json.dump(result["signal_cache"], safe_output.guarded_open(a.cache, "w", a.overwrite))

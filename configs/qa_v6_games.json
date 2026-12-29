@@ -55,6 +55,7 @@
       },
       "regression": {
         "kind": "game_a_corrections",
+        "scorer_version": 2,
         "identity_gt": "ground_truth/identity_gt.json",
         "base_drawn": "v6_19_20261228_204619/game_a_v6_19_drawn.pkl",
         "base_tracks": "qa_v6_19_20261228_210940/tracks_local_v6_19.json",
@@ -73,6 +74,7 @@
       "cases": {},
       "regression": {
         "kind": "game_b_cases",
+        "scorer_version": 2,
         "cases": "configs/game_b_regression_cases.json",
         "base_drawn": "v6_19_20261228_204647/game_b_v6_19_drawn.pkl",
         "base_tracks": "qa_v6_19_20261228_211055/tracks_local_v6_19.json",

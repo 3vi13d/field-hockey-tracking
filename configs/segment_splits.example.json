@@ -1,0 +1,33 @@
+{
+ "about": "Synthetic example of a label-correction file with segment splits, read by src/score_names_v2.py. Save it as ground_truth/eval_v6_0_segment_label_corrections_*.json. Subsegments must cover the original segment exactly. Ids and names below are fake.",
+ "corrections": {},
+ "segment_splits": {
+  "seg_example_a": {
+   "track_id": 101,
+   "start": 0,
+   "end": 9,
+   "subsegments": [
+    {
+     "id": "seg_example_a1",
+     "start": 0,
+     "end": 4,
+     "shirt_number": "15",
+     "name": "player_15",
+     "unreadable": false,
+     "team_a_outfield": true,
+     "one_person": true
+    },
+    {
+     "id": "seg_example_a2",
+     "start": 5,
+     "end": 9,
+     "shirt_number": null,
+     "name": null,
+     "unreadable": false,
+     "team_a_outfield": false,
+     "one_person": true
+    }
+   ]
+  }
+ }
+}

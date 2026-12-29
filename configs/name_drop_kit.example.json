@@ -1,0 +1,14 @@
+{
+ "about": "Synthetic per-game config for src/run_name_drop_kit.py and src/prepare_name_drop_kit.py. Copy to configs/name_drop_kit.local.json (gitignored) and fill in your own paths. Relative paths are resolved against ROOT. Kit colours come from the learned cluster model, not from this file.",
+ "bands": "v6_16d_offline_gate/game_a_bands.npz",
+ "cluster_model": "v6_16d_offline_gate/game_a_cluster_model.json",
+ "required_team": "A",
+ "kit_switch_frames": 5,
+ "pipeline": {
+  "kit_gate_data": "v6_16d_offline_gate",
+  "lost_name_lookup": "v6_19c_lookup/game_a_v6_19c_lookup.pkl",
+  "build_piece_cache": "v6_9/build_piece_cache.py",
+  "carry_over": "v6_9/carry_over.py",
+  "camera_pan": "v6_14_camera_pan/camera_pan.py"
+ }
+}

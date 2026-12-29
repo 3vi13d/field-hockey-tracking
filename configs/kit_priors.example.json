@@ -1,0 +1,11 @@
+{
+ "about": "Synthetic per-game colour priors for src/seeded_team_assignment.py. Copy to configs/kit_priors.local.json (gitignored) and describe your own team A kit there. Keys are the game prefix of the <game>_bands.npz cache. The example is never applied; only a local file or FHT_KIT_PRIORS is read. kit_color is a colour name or #rrggbb.",
+ "games": {
+  "game_a": {
+   "kit_color": "red"
+  },
+  "game_b": {
+   "kit_color": "#c81e23"
+  }
+ }
+}

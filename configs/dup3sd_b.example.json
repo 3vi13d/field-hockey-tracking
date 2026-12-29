@@ -1,0 +1,35 @@
+{
+ "about": "Synthetic example for the duplicate-box carry stage (src/dup3sd_b_config.py). Copy to configs/dup3sd_b.local.json (gitignored) and put your own game ids, input paths, keeper track ids and single-digit roster numbers there. Paths are relative to ROOT and may use {game}.",
+ "inputs": {
+  "tracks": "v5/tracks_cleaned_v5.json",
+  "boxes": "v6_9/work/boxes.npy",
+  "reads": "v6_9/work/digit_reads.pkl",
+  "bands": "v6_16d_offline_gate/{game}_bands.npz",
+  "cluster_model": "v6_16d_offline_gate/{game}_cluster_model.json",
+  "digit_geometry": "v6_6/work/digit_geometry.json",
+  "extra_digit_geometry": "digit_geom_missing/missing_geom_{game}.json",
+  "base_drawn": "v6_16d_offline_gate/{game}_v6_16d_drawn.pkl"
+ },
+ "single_digits": [
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9"
+ ],
+ "games": {
+  "game_a": {
+   "keeper_track_ids": [
+    9001,
+    9002
+   ]
+  },
+  "game_b": {
+   "keeper_track_ids": []
+  }
+ }
+}

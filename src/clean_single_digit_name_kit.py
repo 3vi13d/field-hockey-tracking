@@ -32,6 +32,41 @@ def unsupported_frames(piece, digit, reads):
             blocked.update(part)
     return blocked
 
+def kit_split_frames(piece, digit, reads, frame_kit, n, required):
+    """Split a piece where either kit band stays opposition for n observed frames."""
+    bad = set()
+    for j in (1, 2):
+        run = []
+        for obs in frame_kit:
+            value = obs[j]
+            if value is None:
+                continue
+            if value != required:
+                run.append(obs[0])
+            else:
+                if len(run) >= n:
+                    bad.update(range(run[0], obs[0]))
+                run = []
+        if len(run) >= n:
+            bad.update(range(run[0], int(piece['end']) + 1))
+    if not bad:
+        return set(), []
+    parts = []
+    for fi in sorted(piece['frames']):
+        state = 'opposition' if fi in bad else 'Tam'
+        if not parts or parts[-1][0] != state:
+            parts.append((state, []))
+        parts[-1][1].append(fi)
+    blocked = set()
+    for state, frames in parts:
+        fs = set(frames)
+        local = [str(r['digit']) for r in reads if r['frame'] in fs]
+        matching = sum(d == str(digit) for d in local)
+        if state == 'opposition' or len(local) - matching > matching:
+            blocked.update(frames)
+    return blocked, parts
+
+
 def clean(sig):
     reasons = []
     if sig['tam_frac'] < 1.0:
@@ -66,6 +101,10 @@ def _run():
         config = json.load(f)
     lookup_path = os.path.join(os.path.dirname(os.path.abspath(os.environ['FHT_NAME_KIT_CONFIG'])), config['team_lookup'])
     lookup = json.load(open(lookup_path))['pieces']
+    n_switch = config.get('kit_switch_frames')
+    if isinstance(n_switch, bool) or not isinstance(n_switch, int) or n_switch < 1:
+        raise ValueError('kit_switch_frames must be a positive integer in the game config')
+    required_team = config.get('required_team', 'A')
     enriched = {}
     for key, sig in cache.items():
         piece_i = int(key)
@@ -87,6 +126,7 @@ def _run():
         if lab is not None:
             by_frame[fi].add(lab)
     named, rejected = [], []
+    kit_split_blocked = {}
     for key, sig in cache.items():
         piece_i = int(key)
         if D['names'].get(piece_i) not in (None, ''):
@@ -104,6 +144,17 @@ def _run():
         blocked = set()
         if sig['frac_white'] is not None and sig['frac_white'] > WHITE_FRAC_MAX:
             blocked = unsupported_frames(piece, digit, reads_by_piece[piece_i])
+        team = lookup[str(piece_i)]
+        if 'frame_kit' not in team:
+            raise ValueError('team lookup has no per-frame kit data; rebuild it')
+        kit_blocked, kit_parts = kit_split_frames(
+            piece, digit, reads_by_piece[piece_i], team['frame_kit'],
+            n_switch, required_team)
+        blocked = blocked | kit_blocked
+        for fi in kit_blocked:
+            keyf = (fi, piece['tid'])
+            if keyf not in drawn:
+                kit_split_blocked[(fi, piece['tid'])] = str(digit)
         for fi, is_tam, is_clipped in sig['frames']:
             keyf = (fi, piece['tid'])
             if keyf in drawn:
@@ -126,6 +177,8 @@ def _run():
     elapsed = time.perf_counter() - t0
     payload = dict(D)
     payload['drawn'] = drawn
+    payload['kit_split_blocked'] = sorted(
+        (fi, tid, digit) for (fi, tid), digit in kit_split_blocked.items())
     wg.dump_pickle(payload, wg.out_path('v6_8_drawn.pkl'))
     json.dump({
         'thresholds': {

@@ -1,6 +1,6 @@
 """Offline preparation for the isolated name-drop kit check.
 Usage: prepare_name_drop_kit.py ROOT GAME_CONFIG
-Game config supplies bands, learned cluster model and required team.
+Game config supplies bands, learned cluster model, required team and kit_switch_frames.
 """
 import json, os, pickle, runpy, sys, time
 from collections import defaultdict
@@ -40,6 +40,19 @@ def main():
         piece = D["pieces"][p]
         pieces[str(p)] = dict(tid=piece["tid"], start=piece["start"], end=piece["end"],
                               shirt=ls[k], sock=lk[k])
+    n = config.get("kit_switch_frames")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError("kit_switch_frames must be a positive integer in the game config")
+    selected = [i for p in pids for i in piece_rows[p] if not rows[i, 3]]
+    frame_shirt = _labels_for(rows[selected, 4:7].reshape(-1, 3), model["shirt"])
+    frame_sock = _labels_for(rows[selected, 10:13].reshape(-1, 3), model["sock"])
+    frame_labels = {}
+    for j, i in enumerate(selected):
+        p = D["piece_of"][int(rows[i, 1]), int(rows[i, 0])]
+        frame_labels.setdefault(str(p), []).append(
+            [int(rows[i, 0]), frame_shirt[j], frame_sock[j]])
+    for p in pids:
+        pieces[str(p)]["frame_kit"] = sorted(frame_labels.get(str(p), []), key=lambda o: o[0])
     lookup = dict(source=dict(bands=resolve(config["bands"]), model=resolve(config["cluster_model"])),
                   pieces=pieces)
     wg.dump_json(lookup, os.path.join(run, "team_lookup.json"))

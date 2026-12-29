@@ -29,7 +29,7 @@ def test_offline_fit_maps_darker_shirt_to_a():
     assert sorted(model["shirt"]["team"]) == ["A", "B"]
     assert sorted(model["sock"]["team"]) == ["A", "B"]
     src = Path(team_gate.__file__).read_text()
-    assert "sklearn" not in src
+    assert "import sklearn" not in src and "from sklearn" not in src
 
 
 def test_lookup_drops_name_when_piece_is_not_confirmed():

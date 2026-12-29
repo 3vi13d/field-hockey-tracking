@@ -11,38 +11,71 @@
   "games": {
     "game_a": {
       "name": "game A",
-      "homography_md5": ["f7d343bc4ec5afd91a620706eb6c1c22"],
+      "homography_md5": [
+        "f7d343bc4ec5afd91a620706eb6c1c22"
+      ],
       "n_frames": 31905,
       "root_hint": "team_a_vs_game_a_analysis",
       "cases": {
-        "gk_label_invalid": {"forbidden_gk_track_ids": [401]},
-        "real_player_hidden": {
-          "must_visible": [509, 511, 66, 62, 1191, 97, 567, 2077, 2050],
-          "must_hide": [569, 393, 385, 388, 391, 392, 397]
+        "gk_label_invalid": {
+          "forbidden_gk_track_ids": [
+            401
+          ]
         },
-        "stationary_ball_window": {"first_frame": 11588, "last_frame": 11889, "turf_mark_frames": [380, 401]}
+        "real_player_hidden": {
+          "must_visible": [
+            509,
+            511,
+            66,
+            62,
+            1191,
+            97,
+            567,
+            2077,
+            2050
+          ],
+          "must_hide": [
+            569,
+            393,
+            385,
+            388,
+            391,
+            392,
+            397
+          ]
+        },
+        "stationary_ball_window": {
+          "first_frame": 11588,
+          "last_frame": 11889,
+          "turf_mark_frames": [
+            380,
+            401
+          ]
+        }
       },
       "regression": {
         "kind": "game_a_corrections",
         "identity_gt": "ground_truth/identity_gt.json",
-        "base_drawn": "v6_16d_offline_gate_20261228_170548/game_a_v6_16d_drawn.pkl",
-        "base_tracks": "v6_16d_offline_gate_20261228_170548/tracks_local_v6_16d.json",
-        "base_version": "v6.16d"
+        "base_drawn": "v6_19_20261228_204619/game_a_v6_19_drawn.pkl",
+        "base_tracks": "qa_v6_19_20261228_210940/tracks_local_v6_19.json",
+        "base_version": "v6.19"
       },
-      "promotion_record": "v6_16d_promotion_20261228_171735/scorecard.json"
+      "promotion_record": "v6_19_promotion_20261228_213342/scorecard.json"
     },
     "game_b": {
       "name": "game B Q2",
-      "homography_md5": ["ce01005afbbc705a16087106a074d49d"],
+      "homography_md5": [
+        "ce01005afbbc705a16087106a074d49d"
+      ],
       "n_frames": 19531,
       "root_hint": "game_b_analysis",
       "cases": {},
       "regression": {
         "kind": "game_b_cases",
         "cases": "configs/game_b_regression_cases.json",
-        "base_drawn": "v6_16d_offline_gate_20261228_170548/game_b_v6_16d_drawn.pkl",
-        "base_tracks": "v6_16d_offline_gate_20261228_170548/tracks_local_v6_16d.json",
-        "base_version": "v6.16d"
+        "base_drawn": "v6_19_20261228_204647/game_b_v6_19_drawn.pkl",
+        "base_tracks": "qa_v6_19_20261228_211055/tracks_local_v6_19.json",
+        "base_version": "v6.19"
       },
       "promotion_record": null
     }

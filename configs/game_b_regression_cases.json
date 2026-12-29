@@ -604,6 +604,72 @@
    ],
    "source": "the owner 28 Dec 2026",
    "note": "'GK #328' is a game B player in outfield kit, well outside the circle. Expected: no GK tag on 328, and the real game B keeper near the left goal (around 331 B / 1122 B) tagged GK. At frame 9290 the keeper by the goal is track 331 (1122 ends at frame 8791)."
+  },
+  {
+   "id": "game_b_0020_p13_lost_name_carried",
+   "moment": "00:20-00:25",
+   "frames": [
+    600,
+    749
+   ],
+   "checks": [
+    {
+     "id": "p13_before_crossing",
+     "frames": [
+      600,
+      646
+     ],
+     "track_ids": [
+      1
+     ],
+     "expect_number": "13",
+     "expect_name": "#13",
+     "expect_team": "A",
+     "min_share": 1.0
+    },
+    {
+     "id": "p13_after_crossing",
+     "frames": [
+      647,
+      749
+     ],
+     "track_ids": [
+      9
+     ],
+     "ref_frame": 700,
+     "pitch": [
+      56.3,
+      10.4
+     ],
+     "side": "A",
+     "expect_number": "13",
+     "expect_name": "#13",
+     "expect_team": "A",
+     "min_share": 1.0,
+     "include_duplicates": true
+    },
+    {
+     "id": "p14_never_p13",
+     "frames": [
+      647,
+      749
+     ],
+     "track_ids": [
+      1
+     ],
+     "ref_frame": 700,
+     "pitch": [
+      54.8,
+      3
+     ],
+     "side": "A",
+     "forbid_number": "13",
+     "expect_team": "A",
+     "min_share": 1.0
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "#13 is on track 1 through frame 646 and on track 9 from frame 647. Every drawn frame of #13's box must show her name, never a bare tag. #14 (track 1 from frame 647) must never show #13."
   }
  ]
 }

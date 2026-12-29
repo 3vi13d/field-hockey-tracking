@@ -96,12 +96,22 @@ def matches_kit(d, tol, mean_tol=np.inf):
     return bool(seen.any() and np.all(d[seen] <= np.asarray(tol)[seen]) and d[seen].mean() <= mean_tol)
 
 
+def _median0(a):
+    """Same result as np.median(a, 0) for finite values."""
+    n = len(a)
+    h = n // 2
+    if n % 2:
+        return np.partition(a, h, axis=0)[h]
+    p = np.partition(a, (h - 1, h), axis=0)
+    return np.mean(p[h - 1:h + 1], axis=0)
+
+
 def track_kit(X, cut_bottom=False):
     col = np.full((3, 3), np.nan)
     for j in range(3):
         ok = np.isfinite(X[:, j]).all(1)
         if ok.sum() >= 2 and ok.mean() >= 0.2:
-            col[j] = np.median(X[ok, j], 0)
+            col[j] = _median0(X[ok, j])
     if cut_bottom:
         # With the feet out of frame the bands shift down, so the lowest one shows the shorts.
         if np.isfinite(col[2]).all():
@@ -209,50 +219,68 @@ def observe(frames, H, valid, rows, lines, line_ok, image_h=IMAGE_H):
     need = defaultdict(list)
     order = np.argsort(rows[:, 1], kind='stable')
     rows = np.asarray(rows, float)[order]
-    for i, f in enumerate(rows[:, 0].astype(int)):
+    for i, f in enumerate(rows[:, 0].astype(int).tolist()):
         need[f].append(i)
+    rt = rows[:, 1].astype(int).tolist()
     clean = np.zeros(len(rows), bool)
     cut = np.zeros(len(rows), bool)
+    nH = len(H)
+    okH = np.asarray(valid).tolist()
+    proj_s, proj_f, proj_p = [], [], []
+    get = info.get
     for fr in frames:
         fi = fr['win_frame']
         ln, bv = lines.get(fi), line_ok.get(fi)
         good = ln is not None and bv is not None and bv[0] >= 25 and bv[2] >= image_h * 2 / 3
+        hv = fi < nH and okH[fi]
+        boxes = []
         for t in fr['tracks']:
-            s = info.get(t['track_id'])
+            tid = t['track_id']
+            s = get(tid)
             if s is None:
-                s = info[t['track_id']] = dict(roles=Counter(), all_roles=set(), frames=[], pts=[], pt_frames=[], rels=[])
-            s['all_roles'].add(t.get('team'))
-            if not visible(t):
+                s = info[tid] = dict(roles=Counter(), all_roles=set(), frames=[], pts=[], pt_frames=[], rels=[])
+            team = t.get('team')
+            s['all_roles'].add(team)
+            if not t.get('conf', 1) >= MIN_CONF or t.get('staff'):
                 continue
             bb = t['bbox']
-            s['roles'][t.get('team')] += 1
+            boxes.append((tid, bb))
+            s['roles'][team] += 1
             s['frames'].append(fi)
-            p = project(H, valid, fi, bb)
-            if p is not None:
-                s['pts'].append(p)
-                s['pt_frames'].append(fi)
+            if hv:
+                proj_s.append(s); proj_f.append(fi); proj_p.append(((bb[0] + bb[2]) / 2.0, bb[3], 1.0))
             if good:
                 h = max(1.0, bb[3] - bb[1])
                 s['rels'].append((bb[3] - (ln[0] * (bb[0] + bb[2]) / 2 + ln[1])) / h)
-        if fi in need:
-            boxes = [(t['track_id'], t['bbox']) for t in fr['tracks'] if visible(t)]
+        want = need.get(fi)
+        if want is not None:
             by = dict(boxes)
-            for i in need[fi]:
-                tid = int(rows[i, 1])
+            for i in want:
+                tid = rt[i]
                 b = by.get(tid)
                 if b is None:
                     continue
-                h = b[3] - b[1]
-                cut[i] = b[3] >= image_h - 4
+                b0, b1, b2, b3 = b[0], b[1], b[2], b[3]
+                h = b3 - b1
+                cut[i] = b3 >= image_h - 4
                 ok = not cut[i]
                 if ok:
-                    b0, b1, b2, b3 = b[0], b[1], b[2], b[3]
                     mx, my = -0.1 * h, 0.2 * h
                     for o, c in boxes:
-                        if o != tid and min(b2, c[2]) - max(b0, c[0]) > mx and min(b3, c[3]) - max(b1, c[1]) > my:
-                            ok = False
-                            break
+                        if o != tid:
+                            c0, c1, c2, c3 = c[0], c[1], c[2], c[3]
+                            if ((b2 if b2 < c2 else c2) - (b0 if b0 > c0 else c0) > mx and
+                                    (b3 if b3 < c3 else c3) - (b1 if b1 > c1 else c1) > my):
+                                ok = False
+                                break
                 clean[i] = ok
+    if proj_f:
+        P = np.array(proj_p, float)
+        Q = np.matmul(H[np.array(proj_f)], P[:, :, None])[:, :, 0]
+        for s, fi, (x, y, w) in zip(proj_s, proj_f, Q.tolist()):
+            if math.isfinite(x) and math.isfinite(y) and math.isfinite(w) and not abs(w) < 1e-9:
+                s['pts'].append((x / w, y / w))
+                s['pt_frames'].append(fi)
     ids, starts = np.unique(rows[:, 1].astype(int), return_index=True)
     bounds = list(starts) + [len(rows)]
     for k, tid in enumerate(ids):
@@ -308,7 +336,7 @@ def decide_roles(frames, drawn, H, valid, fps, rows, windows, scale, lines=None,
         s['role'] = s['roles'].most_common(1)[0][0]
         s['named'] = tid in named
         if s['pts']:
-            s['xy'] = tuple(np.median(np.asarray(s['pts']), 0))
+            s['xy'] = tuple(_median0(np.asarray(s['pts'])))
             s['prior'] = position_prior(*s['xy'])
             s['end'] = end_of(s['xy'][0])
         else:
@@ -726,30 +754,22 @@ def count_violations(frames, drawn, H, valid, off_tracks=(), official_tracks=(),
     opp = set(opposition_kit) if venue == 'home' else set()
     c = Counter()
     get = drawn.get
+    n_gk = n_team = n_num = n_name = n_ump = 0
+    lim_a, lim_b = MAX_PLAYERS - reduced.get('A', 0), MAX_PLAYERS - reduced.get('B', 0)
     for fr in frames:
         fi = fr['win_frame']
-        gk, team, umps = {}, {}, 0
+        gk = None
+        na = nb = umps = 0
         nums, names = {}, {}
         for t in fr['tracks']:
             if not t.get('conf', 1) >= MIN_CONF or t.get('staff'):
                 continue
             role, tid = t.get('team'), t['track_id']
-            if role == 'umpire':
-                umps += 1
-                continue
-            if role in GK_SET:
-                p = project(H, valid, fi, t['bbox'])
-                side = t.get('gk_side')
-                if p is not None:
-                    e = end_of(p[0])
-                    gk[e] = gk.get(e, 0) + 1
-                    side = side or ends[e]
-                if side in TEAMS:
-                    team[side] = team.get(side, 0) + 1
-                if tid in off_tracks:
-                    c['off_pitch_players'] += 1
-            elif role in TEAMS:
-                team[role] = team.get(role, 0) + 1
+            if role == 'A' or role == 'B':
+                if role == 'A':
+                    na += 1
+                else:
+                    nb += 1
                 if tid in off_tracks:
                     c['off_pitch_players'] += 1
                 if tid in official_tracks:
@@ -760,20 +780,40 @@ def count_violations(frames, drawn, H, valid, off_tracks=(), official_tracks=(),
                     c['home_kit'] += 1
                 if n is not None:
                     k = (role, n)
-                    nums[k] = nums.get(k, 0) + 1
+                    m = nums.get(k, 0) + 1
+                    nums[k] = m
+                    if m == 2:
+                        n_num += 1
                     rp = t.get('roster_profile')
                     name = rp.get('player_name') if rp else None
                     if name:
-                        names[name] = names.get(name, 0) + 1
-        for v in gk.values():
-            c['gk_per_end'] += v > 1
-        for s in TEAMS:
-            c['players_per_team'] += team.get(s, 0) > MAX_PLAYERS - reduced.get(s, 0)
-        for v in nums.values():
-            c['unique_numbers'] += v > 1
-        for v in names.values():
-            c['unique_names'] += v > 1
-        c['umpires'] += umps > MAX_UMPIRES
+                        m = names.get(name, 0) + 1
+                        names[name] = m
+                        if m == 2:
+                            n_name += 1
+            elif role == 'umpire':
+                umps += 1
+            elif role in GK_SET:
+                if gk is None:
+                    gk = {}
+                p = project(H, valid, fi, t['bbox'])
+                side = t.get('gk_side')
+                if p is not None:
+                    e = end_of(p[0])
+                    gk[e] = gk.get(e, 0) + 1
+                    side = side or ends[e]
+                if side == 'A':
+                    na += 1
+                elif side == 'B':
+                    nb += 1
+                if tid in off_tracks:
+                    c['off_pitch_players'] += 1
+        if gk:
+            for v in gk.values():
+                n_gk += v > 1
+        n_team += (na > lim_a) + (nb > lim_b)
+        n_ump += umps > MAX_UMPIRES
+    c['gk_per_end'], c['players_per_team'], c['unique_numbers'], c['unique_names'], c['umpires'] = n_gk, n_team, n_num, n_name, n_ump
     keys = ('gk_per_end', 'players_per_team', 'unique_numbers', 'unique_names', 'umpire_as_player', 'umpires', 'off_pitch_players', 'home_kit')
     return {k: int(c[k]) for k in keys}
 
@@ -809,7 +849,7 @@ def rules_constraints(tracks, drawn, H, valid, off_tracks=(), official_tracks=()
         return dict(status='FAIL', reason='homography missing', rule=rule)
     if drawn is None:
         return dict(status='FAIL', reason='drawn names missing', rule=rule)
-    teams = {t.get('team') for fr in frames for t in fr.get('tracks', []) if visible(t)}
+    teams = {t.get('team') for fr in frames for t in fr.get('tracks', []) if t.get('conf', 1) >= MIN_CONF and not t.get('staff')}
     if None in teams or not teams & set(TEAMS):
         return dict(status='FAIL', reason='team labels missing', rule=rule)
     v = count_violations(frames, drawn, H, valid, off_tracks, official_tracks, ends, venue=venue, opposition_kit=opposition_kit)
@@ -847,10 +887,7 @@ def runtime(argv):
     wg.dump_pickle(out, os.path.join(a.run_dir, a.drawn_out))
 
 
-def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == '--runtime':
-        return runtime(argv[1:])
+def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('root')
     for k in ('tracks', 'drawn', 'features', 'model', 'bands', 'homography'):
@@ -861,7 +898,14 @@ def main(argv=None):
     ap.add_argument('--venue', choices=('home', 'away'), required=True)
     ap.add_argument('--game-config', help='per-game config with kit_switch_frames')
     ap.add_argument('--name', default='rules')
-    a = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == '--runtime':
+        return runtime(argv[1:])
+    a = parse(argv)
     sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.abspath(a.root)]
     import safe_output as wg
     # The track graph is large; cyclic GC only rescans it during this short stage.
@@ -874,9 +918,8 @@ def main(argv=None):
             gc.enable()
 
 
-def _run(a, wg):
-    T = json.load(open(a.tracks))
-    D = pickle.load(open(a.drawn, 'rb'))
+def compute(a, T, D):
+    """Run the rules layer on loaded tracks and drawn names; returns (drawn, tracks, lookup, report)."""
     z = np.load(a.homography)
     H, valid, fps = z['H_img_to_pitch_yd'].astype(float), z['valid_mask'], float(z['fps'])
     scale = learned_scale(np.load(a.bands)['rows'][:, 4:13].astype(float).reshape(-1, 3, 3))
@@ -900,13 +943,21 @@ def _run(a, wg):
     D2, T2 = apply_rules(D, T, L)
     L['drops'] = sorted(k for k in before_named if D2['drawn'].get(k) is None)
     rep['after'] = rules_constraints(T2, D2['drawn'], H, valid, **q)
+    lookup = {k: L[k] for k in ('roles', 'why', 'gk_side', 'hidden', 'umpire_label', 'opposition_kit', 'drops', 'piece_gk')}
+    return D2, T2, lookup, rep
+
+
+def _run(a, wg):
+    T = json.load(open(a.tracks))
+    D = pickle.load(open(a.drawn, 'rb'))
+    D2, T2, lookup, rep = compute(a, T, D)
     run = wg.new_run_dir(os.path.abspath(a.root), 'rules_layer')
     wg.set_run_dir(run)
     # json.dumps uses the C encoder and writes the same bytes as json.dump.
     with wg.guarded_open(wg.out_path(f'tracks_local_{a.name}.json'), 'w') as f:
         f.write(json.dumps(T2))
     wg.dump_pickle(D2, wg.out_path(f'{a.name}_drawn.pkl'))
-    wg.dump_pickle({k: L[k] for k in ('roles', 'why', 'gk_side', 'hidden', 'umpire_label', 'opposition_kit', 'drops', 'piece_gk')}, wg.out_path(f'{a.name}_lookup.pkl'))
+    wg.dump_pickle(lookup, wg.out_path(f'{a.name}_lookup.pkl'))
     wg.dump_json(rep, wg.out_path('rules_report.json'), indent=1)
     print(run)
     print(json.dumps({k: rep[k]['violations'] for k in ('before', 'after')}))

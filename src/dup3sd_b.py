@@ -122,15 +122,28 @@ def team_lab(X, part):
     return out
 piece_of = D['piece_of']
 pr = defaultdict(list)
-for i in range(len(R)):
-    p = piece_of.get((int(R[i,1]), int(R[i,0])))
+for i, (fi, tid) in enumerate(R[:, :2].astype(int).tolist()):
+    p = piece_of.get((tid, fi))
     if p is not None:
         pr[p].append(i)
-kit = {}
-for p, idx in pr.items():
-    up=np.nanmedian(R[idx][:,4:7], axis=0)
-    sock=np.nanmedian(R[idx][:,10:13], axis=0)
-    kit[p] = (team_lab(up.reshape(1,3), m['shirt'])[0], team_lab(sock.reshape(1,3), m['sock'])[0])
+class PieceKit:
+    """Kit of a piece, measured only for the pieces that are asked about."""
+    def __init__(self, rows):
+        self.rows = rows
+        self.done = {}
+
+    def get(self, p, default=None):
+        k = self.done.get(p)
+        if k is None:
+            idx = self.rows.get(p)
+            if idx is None:
+                return default
+            X = R[idx]
+            up = np.nanmedian(X[:, 4:7], axis=0)
+            sock = np.nanmedian(X[:, 10:13], axis=0)
+            k = self.done[p] = (team_lab(up.reshape(1, 3), m['shirt'])[0], team_lab(sock.reshape(1, 3), m['sock'])[0])
+        return k
+kit = PieceKit(pr)
 
 def sock_of(tid, fi):
     p = piece_of.get((tid, fi))

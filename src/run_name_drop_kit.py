@@ -1,6 +1,6 @@
 """Run the promoted chain with only the v6.8 name-drop decision replaced.
 Usage: run_name_drop_kit.py ROOT GAME CONFIG --run-dir DIR"""
-import json, os, pickle, runpy, sys, time
+import gc, json, os, pickle, runpy, sys, time
 from contextlib import contextmanager
 
 
@@ -266,4 +266,11 @@ def main():
     print("RUN", run)
 
 if __name__ == "__main__":
-    main()
+    # The track graph is large; cyclic GC only rescans it during this short chain.
+    gc_on = gc.isenabled()
+    gc.disable()
+    try:
+        main()
+    finally:
+        if gc_on:
+            gc.enable()

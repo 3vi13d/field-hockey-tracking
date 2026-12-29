@@ -9,11 +9,12 @@ import os
 import pickle
 import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 import cv2
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from asymmetric_kit_assignment import Kits, as_float, clear_name, fast_median, residual_threshold, bbox_key
+from asymmetric_kit_assignment import Kits, as_float, clear_name, residual_threshold, bbox_key
 import seeded_team_assignment as tm
 
 def features(s):
@@ -25,6 +26,35 @@ def features(s):
 
 def fd(a, b):
     return np.linalg.norm(features(a) - features(b), axis=-1)
+
+def _med(a):
+    n = len(a)
+    h = n // 2
+    if n % 2:
+        return np.partition(a, h, axis=0)[h]
+    p = np.partition(a, (h - 1, h), axis=0)
+    return np.mean(p[h - 1:h + 1], axis=0)
+
+def shirt_median(a):
+    """Same result as fast_median without building a masked array."""
+    a = np.asarray(a, float)
+    ok = np.isfinite(a)
+    if ok.all():
+        return _med(a)
+    out = np.full(a.shape[1], np.nan)
+    for j in range(a.shape[1]):
+        c = a[ok[:, j], j]
+        if len(c):
+            out[j] = _med(c)
+    return out
+
+def group_tracks(T):
+    groups = defaultdict(list)
+    for f in T['frames']:
+        fi = f['win_frame']
+        for t in f['tracks']:
+            groups[t['track_id']].append((fi, t))
+    return groups
 
 def extract(frame, bbox):
     x1, y1, x2, y2 = [int(round(z)) for z in bbox]
@@ -44,21 +74,34 @@ def extract(frame, bbox):
     mask = shirt & ok
     return np.median(lab[mask], axis=0).tolist() if mask.sum() >= 4 else [np.nan]*3
 
+def decode(video, frames, fn):
+    """Seek to each frame and apply fn(frame, image), splitting the seeks over a few readers."""
+    frames = sorted(frames)
+    def run(part):
+        cap = cv2.VideoCapture(str(video))
+        got = []
+        try:
+            for f in part:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(f))
+                ok, img = cap.read()
+                if not ok:
+                    raise RuntimeError(f'cannot read video frame {f}')
+                got.append((f, fn(f, img)))
+        finally:
+            cap.release()
+        return got
+    n = min(4, len(frames))
+    if n <= 1:
+        return dict(run(frames))
+    with ThreadPoolExecutor(n) as ex:
+        parts = list(ex.map(run, [frames[i::n] for i in range(n)]))
+    out = dict(x for p in parts for x in p)
+    return {f: out[f] for f in frames}
+
 def read_frames(video, requests):
     """Extract requested boxes by seeking to a limited number of frames."""
-    cap = cv2.VideoCapture(str(video))
-    out = {}
-    try:
-        for f in sorted(requests):
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(f))
-            ok, img = cap.read()
-            if not ok:
-                raise RuntimeError(f'cannot read video frame {f}')
-            for tid, bb in requests[f]:
-                out[int(f), int(tid)] = extract(img, bb)
-    finally:
-        cap.release()
-    return out
+    got = decode(video, requests, lambda f, img: [(tid, extract(img, bb)) for tid, bb in requests[f]])
+    return {(int(f), int(tid)): v for f, vals in got.items() for tid, v in vals}
 
 def protected_goalkeeper(data, boxes, votes):
     roles = {t.get('team') for _,t in boxes}
@@ -75,83 +118,105 @@ def protected_goalkeeper(data, boxes, votes):
         return 'track contains a non-player role'
     return None
 
-def shirt_residual(s, C):
+def existing_requests(groups):
+    # Existing umpire labels provide samples, but their colour is still measured today.
+    existing = []
+    for tid, boxes in groups.items():
+        u = [(f,t) for f,t in boxes if t.get('team') == 'umpire']
+        if u:
+            existing.append((tid,u))
+    existing.sort(key=lambda z: z[1][0][0])
+    requests = defaultdict(list)
+    if existing:
+        # Spread samples over the game; at most 48 existing-umpire samples.
+        n = min(48, sum(len(u) for _,u in existing))
+        if len(existing) <= 48:
+            for k in range(n):
+                tid,u = existing[k % len(existing)]
+                rep = k // len(existing)
+                total = max(1, (n + len(existing)-1)//len(existing))
+                f,t = u[min(len(u)-1, int((rep+.5)/total*len(u)))]
+                requests[f].append((tid,t['bbox']))
+        else:
+            for k in np.linspace(0,len(existing)-1,48).astype(int):
+                tid,u = existing[int(k)]
+                f,t = u[len(u)//2]
+                requests[f].append((tid,t['bbox']))
+    return requests
+
+
+def _residual(F, A, B):
     """Distance of a shirt from the segment joining the two learned team shirts."""
-    F, A, B = features(s), features(C[0]), features(C[1])
     v = B-A
     den = float(v @ v)
     p = float(np.clip(((F-A) @ v)/den, 0, 1)) if den > 1e-9 else 0.
     return float(np.linalg.norm(F-(A+p*v)))
 
+
 class Umpires:
-    def __init__(self, data, T, video, config):
+    def __init__(self, data, T, video, config, groups=None, pending=None):
         self.data = data
         self.limit = int((config.get('umpire') or {}).get('max_simultaneous', 2))
         if not 1 <= self.limit <= 2:
             raise ValueError('umpire limit must be 1 or 2')
         self.center = None
         self.radius = 0.
-        groups = defaultdict(list)
-        for f in T['frames']:
-            for t in f['tracks']:
-                groups[t['track_id']].append((f['win_frame'],t))
+        if groups is None:
+            groups = group_tracks(T)
 
-        # Existing umpire labels provide samples, but their colour is still measured today.
-        existing = []
-        for tid, boxes in groups.items():
-            u = [(f,t) for f,t in boxes if t.get('team') == 'umpire']
-            if u:
-                existing.append((tid,u))
-        existing.sort(key=lambda z: z[1][0][0])
-        requests = defaultdict(list)
-        if existing:
-            # Spread samples over the game; at most 48 existing-umpire samples.
-            n = min(48, sum(len(u) for _,u in existing))
-            if len(existing) <= 48:
-                for k in range(n):
-                    tid,u = existing[k % len(existing)]
-                    rep = k // len(existing)
-                    total = max(1, (n + len(existing)-1)//len(existing))
-                    f,t = u[min(len(u)-1, int((rep+.5)/total*len(u)))]
-                    requests[f].append((tid,t['bbox']))
-            else:
-                for k in np.linspace(0,len(existing)-1,48).astype(int):
-                    tid,u = existing[int(k)]
-                    f,t = u[len(u)//2]
-                    requests[f].append((tid,t['bbox']))
+        requests = existing_requests(groups) if pending is None else None
         self.video = video
-        self.existing_samples = read_frames(video,requests) if requests else {}
+        # Decode the existing umpire samples while the track shirts are measured.
+        pool = ThreadPoolExecutor(1) if requests else None
+        if pool is not None:
+            pending = pool.submit(read_frames, video, requests)
 
-        candidates = []
-        tracks = []
-        for tid, boxes in groups.items():
-            players = [(f,t) for f,t in boxes if t.get('team') in ('A','B') and not t.get('staff')]
-            if not players:
-                continue
-            ix = [data.row[f,tid] for f,_ in players if (f,tid) in data.row]
-            if len(ix) < 3:
-                continue
-            shirt = fast_median(data.X[ix,0])
-            if not np.isfinite(shirt).all():
-                continue
-            center_frame = int(np.median(data.fi[ix]))
-            C = data.kits.W[data.kits.indices([center_frame])[0],:,0]
-            res = shirt_residual(shirt,C)
-            tracks.append((tid,players,ix,shirt,res))
-        threshold = residual_threshold([x[4] for x in tracks])
-        for tid,players,ix,shirt,res in tracks:
-            if res <= threshold:
-                continue
-            votes = Counter()
-            for f,t in players:
-                lab = data.adaptive.get((f,bbox_key(t['bbox'])))
-                if lab is not None:
-                    votes[lab] += 1
-            if protected_goalkeeper(data,groups[tid],votes):
-                continue
-            candidates.append(dict(tid=int(tid),shirt=shirt,weight=float(np.sqrt(min(len(ix),300))),
-                                   frames={f for f,_ in players},existing=False))
+        try:
+            candidates = []
+            tracks = []
+            rows = _rows_by_track(data)
+            shirts = data.X[:, 0]
+            for tid, boxes in groups.items():
+                if len(boxes) < 3:
+                    continue
+                r = rows.get(tid)
+                if r is None or len(r) < 3:
+                    continue
+                players = [(f,t) for f,t in boxes if t.get('team') in ('A','B') and not t.get('staff')]
+                if len(players) < 3:
+                    continue
+                ix = [i for i in map(r.get, [f for f,_ in players]) if i is not None]
+                if len(ix) < 3:
+                    continue
+                shirt = shirt_median(shirts[ix])
+                if not np.isfinite(shirt).all():
+                    continue
+                center_frame = int(_med(data.fi[ix]))
+                tracks.append((tid,players,ix,shirt,center_frame))
+            if tracks:
+                F = features(np.array([x[3] for x in tracks]))
+                CF = features(data.kits.W[:, :, 0])
+                W = data.kits.indices([x[4] for x in tracks])
+                tracks = [(tid,players,ix,shirt,_residual(F[k], CF[W[k], 0], CF[W[k], 1]))
+                          for k, (tid,players,ix,shirt,_) in enumerate(tracks)]
+            threshold = residual_threshold([x[4] for x in tracks])
+            for tid,players,ix,shirt,res in tracks:
+                if res <= threshold:
+                    continue
+                votes = Counter()
+                for f,t in players:
+                    lab = data.adaptive.get((f,bbox_key(t['bbox'])))
+                    if lab is not None:
+                        votes[lab] += 1
+                if protected_goalkeeper(data,groups[tid],votes):
+                    continue
+                candidates.append(dict(tid=int(tid),shirt=shirt,weight=float(np.sqrt(min(len(ix),300))),
+                                       frames={f for f,_ in players},existing=False))
+        finally:
+            if pool is not None:
+                pool.shutdown()
 
+        self.existing_samples = pending.result() if pending is not None else {}
         by_existing = defaultdict(list)
         for (f,tid),shirt in self.existing_samples.items():
             if np.isfinite(shirt).all():
@@ -215,7 +280,7 @@ class Umpires:
             P = np.array([c['shirt'] for c in candidates])
             # Match shaded and bright observations of the same learned shirt.
             # Radius is limited by distance to either team shirt.
-            team_med = np.array([fast_median(data.kits.W[:,j,0]) for j in range(2)])
+            team_med = np.array([shirt_median(data.kits.W[:,j,0]) for j in range(2)])
             team_dist = fd(team_med,self.center)
             team_dist = team_dist[np.isfinite(team_dist)]
             limit = .65*float(team_dist.min()) if len(team_dist) else search*1.5
@@ -239,6 +304,12 @@ class Umpires:
                                existing_umpire_samples=len(self.existing_samples),clusters=[])
         self.report['max_simultaneous'] = self.limit
 
+    def center_f(self):
+        c = getattr(self, '_cf', None)
+        if c is None or c[0] is not self.center:
+            c = self._cf = (self.center, features(self.center))
+        return c[1]
+
     def match(self,X,frames):
         if self.center is None or len(X) == 0:
             return False
@@ -247,24 +318,19 @@ class Umpires:
         if ok.sum() < 3:
             return False
         sh = sh[ok]
+        med = _med(sh)
+        if not np.linalg.norm(features(med) - self.center_f()) <= self.radius:
+            return False
         ff = np.asarray(frames,int)[ok]
         C = self.data.kits.W[self.data.kits.indices(ff),:,0]
-        du = fd(sh,self.center)
-        da = fd(sh,C[:,0]); db = fd(sh,C[:,1])
+        F = features(sh)
+        du = np.linalg.norm(F - self.center_f(), axis=-1)
+        da = np.linalg.norm(F - features(C[:,0]), axis=-1); db = np.linalg.norm(F - features(C[:,1]), axis=-1)
         good = (du <= self.radius) & (du < da) & (du < db)
-        med = np.median(sh,axis=0)
-        return bool(fd(med,self.center) <= self.radius and np.mean(good) >= .60)
+        return bool(np.mean(good) >= .60)
 
 
 NO_KIT = 'no full kit match'
-
-
-def _player(t):
-    """An outfield box, or one the rules layer hid only because it matched neither kit."""
-    if t.get('team') not in ('A', 'B'):
-        return False
-    return not t.get('staff') or t.get('rules_reason') == NO_KIT
-
 
 
 def _team_closer(data, umpires, X, frames):
@@ -348,31 +414,46 @@ def _iou(a, b):
     return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i)
 
 
-def handovers(frames):
+def _pair_handovers(f1, f2, UA, UB, out):
+    A, B = f1['tracks'], f2['tracks']
+    ia = {t['track_id'] for t in A}
+    ib = {t['track_id'] for t in B}
+    for x in A:
+        ux = x.get('team') == 'umpire'
+        if not ux and not UB:
+            continue
+        if x.get('conf', 1) < MIN_CONF:
+            continue
+        for y in (B if ux else UB):
+            if (y.get('team') == 'umpire') == ux or x['track_id'] == y['track_id'] or y.get('conf', 1) < MIN_CONF:
+                continue
+            if x['track_id'] in ib and y['track_id'] in ia:
+                continue
+            if _iou(x['bbox'], y['bbox']) < HANDOVER_IOU:
+                continue
+            out.append((y['track_id'], f2['win_frame'], x) if ux else (x['track_id'], f1['win_frame'], y))
+
+
+def _visible_umpires(fr):
+    return [t for t in fr['tracks'] if t.get('team') == 'umpire' and t.get('conf', 1) >= MIN_CONF]
+
+
+def handovers(frames, only=None):
     """(player track, frame, umpire box) where a player box takes over or gives way to an umpire box in place."""
     out = []
-    for f1, f2 in zip(frames, frames[1:]):
+    idx = range(len(frames) - 1) if only is None else sorted(i for i in only if 0 <= i < len(frames) - 1)
+    seen = {}
+    for i in idx:
+        f1, f2 = frames[i], frames[i + 1]
         if f2['win_frame'] - f1['win_frame'] != 1:
             continue
-        A, B = f1['tracks'], f2['tracks']
-        UA = [t for t in A if t.get('team') == 'umpire']
-        UB = [t for t in B if t.get('team') == 'umpire']
-        if not UA and not UB:
-            continue
-        ia = {t['track_id'] for t in A}
-        ib = {t['track_id'] for t in B}
-        for x in A:
-            if x.get('conf', 1) < MIN_CONF:
-                continue
-            ux = x.get('team') == 'umpire'
-            for y in (B if ux else UB):
-                if (y.get('team') == 'umpire') == ux or x['track_id'] == y['track_id'] or y.get('conf', 1) < MIN_CONF:
-                    continue
-                if x['track_id'] in ib and y['track_id'] in ia:
-                    continue
-                if _iou(x['bbox'], y['bbox']) < HANDOVER_IOU:
-                    continue
-                out.append((y['track_id'], f2['win_frame'], x) if ux else (x['track_id'], f1['win_frame'], y))
+        UA = seen.pop(i, None)
+        if UA is None:
+            UA = _visible_umpires(f1)
+        UB = _visible_umpires(f2)
+        seen[i + 1] = UB
+        if UA or UB:
+            _pair_handovers(f1, f2, UA, UB, out)
     return out
 
 
@@ -453,137 +534,151 @@ def _fragment_shirt(img, b, u, others):
     return [float(np.median(px[:, 0])), float(np.median(px[:, 1])) - 128.0, float(np.median(px[:, 2])) - 128.0]
 
 
-def follow_handovers(data, umpires, T, drawn, load, n):
+def follow_handovers(data, umpires, T, drawn, load, n, groups=None):
     """Carry the umpire label onto the piece of a neighbouring track that is the same umpire.
 
     The piece is the run of real detections around the handover, bounded by interpolated boxes
     and by gaps longer than n frames. It becomes an umpire only when its own clean detections
     match the learned umpire kit and no name is drawn on it. A piece of a longer track gets its
     own track id."""
-    groups = defaultdict(list)
-    by = {}
-    for fr in T['frames']:
-        by[fr['win_frame']] = fr['tracks']
-        for t in fr['tracks']:
-            groups[t['track_id']].append((fr['win_frame'], t))
+    if groups is None:
+        groups = group_tracks(T)
+    frames = T['frames']
+    by = {fr['win_frame']: fr['tracks'] for fr in frames}
+    pos = {fr['win_frame']: i for i, fr in enumerate(frames)}
     next_id = max(groups, default=0) + 1
     moved = []
     seen = set()
-    cap = None
-    samples = umpire_samples(data, T['frames'])
+    samples = umpire_samples(data, frames)
+    only = None
 
     def detected(t):
         return not t.get('interpolated')
 
-    try:
-        while True:
-            todo = [h for h in handovers(T['frames']) if h[:2] not in seen]
-            if not todo:
-                break
-            for tid, f, ump in todo:
-                seen.add((tid, f))
-                boxes = groups.get(tid)
-                if not boxes:
-                    continue
-                k = next((i for i, (g, _) in enumerate(boxes) if g == f), None)
-                if k is None or boxes[k][1].get('team') == 'umpire' or not detected(boxes[k][1]):
-                    continue
-                a = b = k
-                while a > 0 and boxes[a][0] - boxes[a - 1][0] <= n + 1 and detected(boxes[a - 1][1]):
-                    a -= 1
-                while b + 1 < len(boxes) and boxes[b + 1][0] - boxes[b][0] <= n + 1 and detected(boxes[b + 1][1]):
-                    b += 1
+    while True:
+        todo = [h for h in handovers(frames, only) if h[:2] not in seen]
+        if not todo:
+            break
+        # Only pairs next to a carried box can change before the next pass.
+        only = set()
+        for tid, f, ump in todo:
+            seen.add((tid, f))
+            boxes = groups.get(tid)
+            if not boxes:
+                continue
+            k = next((i for i, (g, _) in enumerate(boxes) if g == f), None)
+            if k is None or boxes[k][1].get('team') == 'umpire' or not detected(boxes[k][1]):
+                continue
+            a = b = k
+            while a > 0 and boxes[a][0] - boxes[a - 1][0] <= n + 1 and detected(boxes[a - 1][1]):
+                a -= 1
+            while b + 1 < len(boxes) and boxes[b + 1][0] - boxes[b][0] <= n + 1 and detected(boxes[b + 1][1]):
+                b += 1
+            piece = boxes[a:b + 1]
+            if any(t.get('team') not in ('A', 'B') or t.get('staff') or t.get('rules_from') == 'gk' for _, t in piece):
+                continue
+            if any(drawn.get((g, tid)) is not None for g, _ in piece):
+                continue
+            edge = set()
+            ub = ump['bbox']
+            cen = local_centre(data, umpires, samples, f)
+            ix = [i for i in (_clean_row(data, g, tid, t) for g, t in piece) if i is not None]
+            lower = not (ix and _kit_match(data, umpires, data.clean[ix], data.fi[ix], cen))
+            if lower and not _lower_body(boxes[k][1]['bbox'], ub):
+                continue
+            if lower:
+                # Only the lower-body boxes next to the handover belong to this fragment.
+                lo = hi = k - a
+                while lo > 0 and _lower_body(piece[lo - 1][1]['bbox'], ub):
+                    lo -= 1
+                while hi + 1 < len(piece) and _lower_body(piece[hi + 1][1]['bbox'], ub):
+                    hi += 1
+                a, b = a + lo, a + hi
                 piece = boxes[a:b + 1]
-                if any(t.get('team') not in ('A', 'B') or t.get('staff') or t.get('rules_from') == 'gk' for _, t in piece):
+                if getattr(umpires, 'video', None) is None:
                     continue
-                if any(drawn.get((g, tid)) is not None for g, _ in piece):
+                # A fragment drawn beside the umpire's own box would be a second box on one umpire.
+                if any(o['track_id'] == ump['track_id'] and o.get('conf', 1) >= MIN_CONF for g, _ in piece for o in by[g]):
                     continue
-                edge = set()
-                ub = ump['bbox']
-                cen = local_centre(data, umpires, samples, f)
-                ix = [i for i in (_clean_row(data, g, tid, t) for g, t in piece) if i is not None]
-                lower = not (ix and _kit_match(data, umpires, data.clean[ix], data.fi[ix], cen))
-                if lower and not _lower_body(boxes[k][1]['bbox'], ub):
+                picks = dict(piece[::max(1, len(piece) // n)])
+
+                def shirt_at(g, img, picks=picks, ub=ub, ump=ump):
+                    t = picks[g]
+                    others = [o['bbox'] for o in by[g] if o is not t and o['track_id'] != ump['track_id']
+                              and o.get('conf', 1) >= MIN_CONF]
+                    return np.asarray(_fragment_shirt(img, t['bbox'], ub, others), float)
+                sh, fr = [], []
+                for g, m in decode(umpires.video, picks, shirt_at).items():
+                    if np.isfinite(m).all():
+                        sh.append(m); fr.append(g)
+                if not _kit_match(data, umpires, np.asarray(sh, float).reshape(-1, 3), np.asarray(fr, int), cen):
                     continue
-                if lower:
-                    # Only the lower-body boxes next to the handover belong to this fragment.
-                    lo = hi = k - a
-                    while lo > 0 and _lower_body(piece[lo - 1][1]['bbox'], ub):
-                        lo -= 1
-                    while hi + 1 < len(piece) and _lower_body(piece[hi + 1][1]['bbox'], ub):
-                        hi += 1
-                    a, b = a + lo, a + hi
-                    piece = boxes[a:b + 1]
-                    if getattr(umpires, 'video', None) is None:
-                        continue
-                    if cap is None:
-                        cap = cv2.VideoCapture(str(umpires.video))
-                    sh, fr = [], []
-                    for g, t in piece[::max(1, len(piece) // n)]:
-                        cap.set(cv2.CAP_PROP_POS_FRAMES, int(g))
-                        ok, img = cap.read()
-                        if not ok:
-                            raise RuntimeError(f'cannot read video frame {g}')
-                        others = [o['bbox'] for o in by[g] if o is not t and o['track_id'] != ump['track_id']
-                                  and o.get('conf', 1) >= MIN_CONF]
-                        m = np.asarray(_fragment_shirt(img, t['bbox'], ub, others), float)
-                        if np.isfinite(m).all():
-                            sh.append(m); fr.append(g)
-                    if not _kit_match(data, umpires, np.asarray(sh, float).reshape(-1, 3), np.asarray(fr, int), cen):
-                        continue
-                    # A fragment drawn beside the umpire's own box would be a second box on one umpire.
-                    if any(o['track_id'] == ump['track_id'] and o.get('conf', 1) >= MIN_CONF for g, _ in piece for o in by[g]):
-                        continue
-                else:
-                    # Ends whose clean detections read as a player are hidden, as on any umpire track.
-                    view = SimpleNamespace(X=data.clean[:, None], row=data.row, kits=data.kits)
-                    edge = switched_edges(view, SimpleNamespace(center=cen), tid, piece, n)
-                    if f in edge:
-                        continue
-                if not all(load[g] < umpires.limit for g, _ in piece):
+            else:
+                # Ends whose clean detections read as a player are hidden, as on any umpire track.
+                view = SimpleNamespace(X=data.clean[:, None], row=data.row, kits=data.kits)
+                edge = switched_edges(view, SimpleNamespace(center=cen), tid, piece, n)
+                if f in edge:
                     continue
-                new_id = tid if len(piece) == len(boxes) else next_id
-                if new_id != tid:
-                    next_id += 1
-                    groups[tid] = boxes[:a] + boxes[b + 1:]
-                    groups[new_id] = piece
-                for g, t in piece:
-                    load[g] += 1
-                    t['track_id'] = new_id
-                    t['rules_from'] = t['team']
-                    t['rules_reason'] = 'umpire handover'
-                    t['team'] = 'umpire'
-                    t['kit_confirmed_umpire'] = True
-                    if g in edge:
-                        t['rules_from_conf'] = t.get('conf', 1)
-                        t['conf'] = 0.0
-                    clear_name(t)
-                moved.append(dict(tid=int(tid), new_tid=int(new_id), start=piece[0][0], end=piece[-1][0], boxes=len(piece), hidden_edge=len(edge)))
-    finally:
-        if cap is not None:
-            cap.release()
+            if not all(load[g] < umpires.limit for g, _ in piece):
+                continue
+            new_id = tid if len(piece) == len(boxes) else next_id
+            if new_id != tid:
+                next_id += 1
+                groups[tid] = boxes[:a] + boxes[b + 1:]
+                groups[new_id] = piece
+            for g, t in piece:
+                only.update((pos[g] - 1, pos[g]))
+                load[g] += 1
+                t['track_id'] = new_id
+                t['rules_from'] = t['team']
+                t['rules_reason'] = 'umpire handover'
+                t['team'] = 'umpire'
+                t['kit_confirmed_umpire'] = True
+                if g in edge:
+                    t['rules_from_conf'] = t.get('conf', 1)
+                    t['conf'] = 0.0
+                clear_name(t)
+            moved.append(dict(tid=int(tid), new_tid=int(new_id), start=piece[0][0], end=piece[-1][0], boxes=len(piece), hidden_edge=len(edge)))
     return moved
 
 
-def apply_umpires(data, umpires, T, D, n_switch=3):
+def _rows_by_track(data):
+    rows = getattr(data, '_rows', None)
+    if rows is None:
+        rows = defaultdict(dict)
+        for (f, t), i in data.row.items():
+            rows[t][f] = i
+        data._rows = rows
+    return rows
+
+
+def apply_umpires(data, umpires, T, D, n_switch=3, groups=None):
     """Label whole tracks that match the learned umpire shirt, at most umpires.limit per frame."""
-    groups = defaultdict(list)
+    if groups is None:
+        groups = group_tracks(T)
     load = Counter()
-    for f in T['frames']:
-        fi = f['win_frame']
-        for t in f['tracks']:
-            groups[t['track_id']].append((fi, t))
-            if t.get('team') == 'umpire' and not t.get('staff'):
-                load[fi] += 1
     found, protected = [], Counter()
+    rows = _rows_by_track(data)
     for tid, boxes in groups.items():
-        players = [(f, t) for f, t in boxes if _player(t)]
-        if not players:
+        players = []
+        for f, t in boxes:
+            team = t.get('team')
+            if team == 'A' or team == 'B':
+                if not t.get('staff') or t.get('rules_reason') == NO_KIT:
+                    players.append((f, t))
+            elif team == 'umpire' and not t.get('staff'):
+                load[f] += 1
+        if len(players) < 3:
+            continue
+        r = rows.get(tid)
+        if r is None:
             continue
         # Interpolated boxes are guesses and can sit on background, so only detections are read.
-        all_ix = [data.row[f, tid] for f, t in players if (f, tid) in data.row and not t.get('interpolated')]
+        all_ix = [i for f, t in players if (i := r.get(f)) is not None and not t.get('interpolated')]
+        if len(all_ix) < 3:
+            continue
         ix = all_ix[::5]
-        if len(ix) < 3 and len(all_ix) >= 3:
+        if len(ix) < 3:
             ix = all_ix
         if not umpires.match(data.X[ix], data.fi[ix]):
             continue
@@ -625,7 +720,7 @@ def apply_umpires(data, umpires, T, D, n_switch=3):
                 drawn[(f, tid)] = None
         changes.append(dict(tid=int(tid), old=old, boxes=len(players), start=players[0][0], end=players[-1][0],
                             frame=players[len(players) // 2][0], hidden_edge=len(edge)))
-    moved = follow_handovers(data, umpires, T, drawn, load, n_switch) if changes else []
+    moved = follow_handovers(data, umpires, T, drawn, load, n_switch, groups) if changes else []
     out = dict(D)
     out['drawn'] = drawn
     report = dict(umpire_model=umpires.report, changes=changes, handovers=moved, cap_rejected_tracks=rejected,
@@ -633,24 +728,44 @@ def apply_umpires(data, umpires, T, D, n_switch=3):
     return out, T, report
 
 
+class Adaptive:
+    """Raw team label of a box, keyed by (frame, bbox_key) and built only for frames that are asked about."""
+    def __init__(self, root):
+        self.root = root
+        self.frames = None
+        self.done = {}
+
+    def get(self, key, default=None):
+        if self.frames is None:
+            raw = json.load(open(os.path.join(self.root, '_pipeline/tracks_pitch_filtered.json')))['frames']
+            self.teams = json.load(open(os.path.join(self.root, '_pipeline/teams_raw_v2.json')))['teams']
+            self.frames = defaultdict(list)
+            for i, f in enumerate(raw):
+                self.frames[f.get('win_frame', i)].append((i, f['tracks']))
+        k, bb = key
+        m = self.done.get(k)
+        if m is None:
+            m = {}
+            for i, tracks in self.frames.get(k, ()):
+                for j, t in enumerate(tracks):
+                    m[bbox_key(t['bbox'])] = self.teams[i][j]
+            self.done[k] = m
+        return m.get(bb, default)
+
+
 def load_data(root, bands, model, clean_bands=None):
-    R = np.load(bands)['rows']
+    with np.load(bands) as z:
+        R = z['rows']
     X = R[:, 4:13].astype(float).reshape(-1, 3, 3)
     fi, tid = R[:, 0].astype(int), R[:, 1].astype(int)
     row = {(f, t): i for i, (f, t) in enumerate(zip(fi.tolist(), tid.tolist()))}
-    fps = float(np.load(os.path.join(root, '_pipeline/pitch_H.npz'))['fps'])
+    with np.load(os.path.join(root, '_pipeline/pitch_H.npz')) as z:
+        fps = float(z['fps'])
     kits = Kits(as_float(json.load(open(model))['windows']), tm.learned_scale(X), fps)
     profiles = json.load(open(os.path.join(root, '_pipeline/player_profiles.json')))['tracks']
     roster = json.load(open(os.path.join(root, '_pipeline/varsity_home_roster.json')))
     gk_names = {(p.get('first_name', '') + ' ' + p.get('last_name', '')).strip()
                 for p in roster.get('goalkeepers', []) if isinstance(p, dict)}
-    raw = json.load(open(os.path.join(root, '_pipeline/tracks_pitch_filtered.json')))
-    teams = json.load(open(os.path.join(root, '_pipeline/teams_raw_v2.json')))['teams']
-    adaptive = {}
-    for i, f in enumerate(raw['frames']):
-        k = f.get('win_frame', i)
-        for j, t in enumerate(f['tracks']):
-            adaptive[k, bbox_key(t['bbox'])] = teams[i][j]
     C = R
     if clean_bands:
         with np.load(clean_bands) as z:
@@ -658,7 +773,7 @@ def load_data(root, bands, model, clean_bands=None):
         if C.shape != R.shape or not np.array_equal(C[:, :2], R[:, :2]):
             raise ValueError('clean bands do not line up with the bands')
     return SimpleNamespace(X=X, fi=fi, tid=tid, row=row, kits=kits, profiles=profiles, gk_names=gk_names,
-                           adaptive=adaptive, clean=C[:, 4:7].astype(float), clean_guess=C[:, 3].astype(bool))
+                           adaptive=Adaptive(root), clean=C[:, 4:7].astype(float), clean_guess=C[:, 3].astype(bool))
 
 
 def main(argv=None):
@@ -676,22 +791,26 @@ def main(argv=None):
     gc.disable()
     try:
         T = json.load(open(a.tracks))
-        D = pickle.load(open(a.drawn, 'rb'))
-        cfg = json.load(open(a.game_config)) if a.game_config else {}
-        data = load_data(root, a.bands, a.model, cfg.get('bands'))
-        # Learn from the same boxes that may be labelled.
-        hidden = [t for f in T['frames'] for t in f['tracks'] if t.get('staff') and t.get('rules_reason') == NO_KIT]
-        for t in hidden:
-            t['staff'] = False
-        umpires = Umpires(data, T, a.video, {})
-        for t in hidden:
-            t['staff'] = True
+        groups = group_tracks(T)
+        requests = existing_requests(groups)
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(read_frames, a.video, requests) if requests else None
+            D = pickle.load(open(a.drawn, 'rb'))
+            cfg = json.load(open(a.game_config)) if a.game_config else {}
+            data = load_data(root, a.bands, a.model, cfg.get('bands'))
+            # Learn from the same boxes that may be labelled.
+            hidden = [t for boxes in groups.values() for _, t in boxes if t.get('staff') and t.get('rules_reason') == NO_KIT]
+            for t in hidden:
+                t['staff'] = False
+            umpires = Umpires(data, T, a.video, {}, groups, pending)
+            for t in hidden:
+                t['staff'] = True
         n_switch = 3
         if a.game_config:
             n_switch = cfg.get('kit_switch_frames')
             if isinstance(n_switch, bool) or not isinstance(n_switch, int) or n_switch < 1:
                 raise ValueError('kit_switch_frames must be a positive integer in the game config')
-        D2, T2, rep = apply_umpires(data, umpires, T, D, n_switch)
+        D2, T2, rep = apply_umpires(data, umpires, T, D, n_switch, groups)
         run = wg.new_run_dir(root, 'umpire_kit')
         wg.set_run_dir(run)
         with wg.guarded_open(wg.out_path(f'tracks_local_{a.name}.json'), 'w') as f:

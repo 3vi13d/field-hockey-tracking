@@ -48,6 +48,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pitch_homography import calibrate_reference, image_to_pitch, project_points  # noqa: E402
+import safe_output
 
 DEFAULT_PITCH = (91.4, 55.0)
 
@@ -95,8 +96,9 @@ def load_preset(path: str) -> dict:
 
 
 def save_preset(preset: dict, path: str) -> None:
+    safe_output.cli_validate(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w") as f:
+    with safe_output.cli_open(path, "w") as f:
         json.dump(preset, f, indent=1)
     print(f"{path}: preset '{preset['venue']}', anchor frame {preset['anchor_frame']}, "
           f"{preset['n_points']} points, RMS {preset['rms_m']:.3f} m")
@@ -260,7 +262,9 @@ def main() -> None:
     k.add_argument("--y_range", default=None, help="min,max pitch Y of the pitch edges")
     k.add_argument("--margin", type=float, default=5.0)
 
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
     rng = lambda s: tuple(float(v) for v in s.split(",")) if s else None
 
     if a.cmd == "click":
@@ -287,7 +291,7 @@ def main() -> None:
         t0 = time.perf_counter()
         project_tracks(preset, a.motion, T, a.anchor_frame)
         ms = (time.perf_counter() - t0) * 1000.0
-        json.dump(T, open(a.out, "w"))
+        json.dump(T, safe_output.cli_open(a.out, "w"))
         n = sum(len(fr.get("tracks", [])) for fr in T["frames"])
         print(f"{a.out}: projected {n} track boxes over {len(T['frames'])} frames in {ms:.1f} ms")
     elif a.cmd == "check":

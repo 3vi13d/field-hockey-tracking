@@ -69,7 +69,79 @@ def set_run_dir(path, overwrite=False):
     return path
 
 
-def begin_run(root, stage, argv=None):
+def validate_write(path, directory=None, overwrite=False, direct=False):
+    """Read-only check of an output path. Creates no folder and no backup."""
+    full = os.path.realpath(path)
+    if directory is not None:
+        inside = os.path.dirname(full) == directory
+        if not direct and full.startswith(directory + os.sep):
+            inside = True
+        if not inside:
+            raise OutputGuardError(f"refusing to write outside the run folder {directory}: {path}")
+    if os.path.lexists(full) and not overwrite:
+        raise OutputGuardError(f"refusing to overwrite existing output {path} (pass --overwrite to back it up and replace it)")
+
+
+_cli_overwrite = None
+
+
+def add_cli_args(ap):
+    """Add --overwrite and --run-dir to a parser and all of its subcommands."""
+    import argparse
+    ap.add_argument("--overwrite", action="store_true", default=argparse.SUPPRESS,
+                    help="allow replacing an existing output; the old file is backed up first")
+    ap.add_argument("--run-dir", default=argparse.SUPPRESS,
+                    help="require outputs to be inside this existing run folder")
+    for action in ap._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            seen = set()
+            for sub in action.choices.values():
+                if id(sub) not in seen:
+                    seen.add(id(sub))
+                    add_cli_args(sub)
+
+
+def configure_cli(a, outputs):
+    """Check every output before starting work, without creating folders or backups."""
+    global _cli_overwrite
+    _cli_overwrite = bool(getattr(a, "overwrite", False) or os.environ.get("FHT_OVERWRITE") == "1")
+    chosen = getattr(a, "run_dir", None) or os.environ.get("FHT_RUN_DIR")
+    directory = os.path.realpath(chosen) if chosen else _run_dir
+    paths = [p for p in outputs if p]
+    full = [os.path.realpath(p) for p in paths]
+    if len(set(full)) != len(full):
+        raise OutputGuardError("two outputs would be written to the same file")
+    for p in paths:
+        validate_write(p, directory, _cli_overwrite)
+    if chosen:
+        set_run_dir(chosen, _cli_overwrite)
+
+
+def _active_override():
+    return _cli_overwrite
+
+
+def cli_validate(path):
+    override = _active_override()
+    overwrite = _overwrite if override is None else override
+    validate_write(path, _run_dir, overwrite)
+
+
+def cli_check(path):
+    return check_write(path, _active_override())
+
+
+def cli_open(path, mode="w", **kw):
+    return guarded_open(path, mode, _active_override(), **kw)
+
+
+def backup_directory(path):
+    cli_validate(path)
+    if os.path.lexists(path):
+        os.rename(path, _free_backup_name(path))
+
+
+def begin_run(root, stage, argv=None, outputs=None, direct=False):
     """Start a run: join FHT_RUN_DIR / --run-dir DIR if given, else create a new run folder.
     Removes --overwrite and --run-dir DIR from argv (default sys.argv). Returns the run folder."""
     argv = sys.argv if argv is None else argv
@@ -88,7 +160,13 @@ def begin_run(root, stage, argv=None):
             rest.append(a)
         i += 1
     argv[:] = rest
-    return set_run_dir(run_dir or new_run_dir(root, stage), overwrite)
+    now = datetime.datetime.now()
+    if outputs is not None:
+        candidate = run_dir or os.path.join(os.path.abspath(root), f"{stage}_{now.strftime('%Y%m%d_%H%M%S')}")
+        for p in outputs:
+            if p:
+                validate_write(p, os.path.realpath(candidate), overwrite, direct)
+    return set_run_dir(run_dir or new_run_dir(root, stage, when=now), overwrite)
 
 
 def run_dir():

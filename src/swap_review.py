@@ -17,6 +17,7 @@ import time
 import numpy as np
 from common import iou_matrix
 from eval_tracks import evaluate
+import safe_output
 
 
 def _near_edge(bbox, img_w, img_h, margin=40.0):
@@ -155,7 +156,9 @@ def main():
     ap.add_argument('--img_w', type=int, default=1920)
     ap.add_argument('--img_h', type=int, default=1080)
     ap.add_argument('--json', default=None)
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'json', None)])
 
     res = analyze_swaps(a.tracks, a.gt, a.first, a.step, a.n_labels, a.thr, a.img_w, a.img_h)
     print(f"{res['name']}: {res['total_swaps']} swaps (team_flips={res['team_flip_swaps']}, concurrent={res['concurrent_swaps']}, pingpong={res['pingpong_swaps']}, {res['runtime_ms']:.1f} ms)")
@@ -163,7 +166,7 @@ def main():
         pct = 100.0 * cnt / max(1, res['total_swaps'])
         print(f"  {cat:26s}: {cnt:3d} ({pct:5.1f}%)")
     if a.json:
-        json.dump(res, open(a.json, 'w'), indent=1)
+        json.dump(res, safe_output.cli_open(a.json, 'w'), indent=1)
 
 
 if __name__ == '__main__':

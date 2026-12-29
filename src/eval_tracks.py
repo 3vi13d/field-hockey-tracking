@@ -22,6 +22,7 @@ import argparse, json, collections
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 from common import iou_matrix
+import safe_output
 
 
 def load_gt(path):
@@ -140,7 +141,9 @@ if __name__ == '__main__':
     ap.add_argument('--k_lo', type=int, default=0)
     ap.add_argument('--k_hi', type=int, default=None)
     ap.add_argument('--json', default=None, help='write full results to this JSON file')
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'json', None)])
     out = []
     for f in a.tracks:
         r = evaluate(f, a.gt, a.thr, a.keep_conf, a.first, a.step, a.n_labels, k_lo=a.k_lo, k_hi=a.k_hi)
@@ -151,4 +154,4 @@ if __name__ == '__main__':
             print(f"   {p} {v['team']} #{v['shirt']}: matched {v['matched']}/{v['gt_boxes']} swaps {v['id_switches']} "
                   f"ids {v['n_ids']} dom {v['dominant_cov']}%  {v['id_counts']}")
     if a.json:
-        json.dump(out, open(a.json, 'w'), indent=1)
+        json.dump(out, safe_output.cli_open(a.json, 'w'), indent=1)

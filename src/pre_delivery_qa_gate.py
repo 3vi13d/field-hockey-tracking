@@ -38,6 +38,7 @@ import subprocess
 import sys
 
 import numpy as np
+import safe_output
 
 DEFAULTS = dict(
     # static turf-mark locks
@@ -725,14 +726,16 @@ def main():
                     help="optional player_profiles.json for team-label vs profile consistency")
     ap.add_argument("--reads", default=None, help="optional jersey OCR reads JSON")
     ap.add_argument("--roster", default=None, help="optional roster JSON used to veto OCR reads")
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
     src_dir = str(Path(__file__).resolve().parent)
     if src_dir not in sys.path:
         sys.path.insert(0, src_dir)
     rep = run_gate(a.tracks, a.ball, a.homography, a.video, a.source, a.fps, a.teams, a.player_profiles, a.renderer, a.reads, a.roster)
     txt = json.dumps(rep, indent=2)
     if a.out:
-        open(a.out, "w").write(txt)
+        safe_output.cli_open(a.out, "w").write(txt)
     c = rep["checks"]
     print(f"OVERALL {rep['overall']}")
     s = c["static_turf_mark_locks"]

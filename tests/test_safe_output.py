@@ -14,8 +14,9 @@ import safe_output as so  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
-    monkeypatch.delenv("FHT_RUN_DIR", raising=False)
-    monkeypatch.delenv("FHT_OVERWRITE", raising=False)
+    for key in ("FHT_RUN_DIR", "FHT_OVERWRITE"):
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
     monkeypatch.setattr(so, "_run_dir", None)
     monkeypatch.setattr(so, "_overwrite", False)
 
@@ -173,3 +174,49 @@ def test_cli_without_run_dir_still_refuses_existing_output(tmp_path):
         so.dump_json({"v": 2}, str(p))
     so.dump_json({"v": 2}, str(p), overwrite=True)
     assert len(backups(tmp_path, "out.json")) == 1
+
+
+def test_refused_output_check_creates_no_run_folder(tmp_path):
+    old = tmp_path / "v_old"
+    old.mkdir()
+    target = old / "result.mp4"
+    target.write_bytes(b"original")
+    for flags in ([], ["--overwrite"]):
+        with pytest.raises(so.OutputGuardError):
+            so.begin_run(tmp_path, "render", ["prog"] + flags, outputs=[target], direct=True)
+        assert os.listdir(tmp_path) == ["v_old"]
+        assert "FHT_RUN_DIR" not in os.environ
+    assert target.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("script", ["render_overlay.py", "pre_delivery_qa_gate.py", "match_stats.py", "stitch_tracks.py", "track_players.py"])
+def test_stage_cli_refuses_existing_output(script, tmp_path, monkeypatch):
+    import subprocess
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    monkeypatch.syspath_prepend(src)
+    # Build the required arguments from the script's own argparse definitions.
+    import ast
+    path = os.path.join(src, script)
+    tree = ast.parse(open(path).read())
+    args = []
+    target = tmp_path / "existing_output"
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "add_argument":
+            required = any(k.arg == "required" and isinstance(k.value, ast.Constant) and k.value.value is True for k in n.keywords)
+            if required and n.args and isinstance(n.args[0], ast.Constant) and str(n.args[0].value).startswith("--"):
+                flag = n.args[0].value
+                args.extend([flag, str(target) if flag == "--out" else str(tmp_path / "missing")])
+    if "--out" not in args:
+        args.extend(["--out", str(target)])
+    if script == "track_players.py":
+        pytest.importorskip("ultralytics")
+    target.write_bytes(b"original")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env.pop("FHT_RUN_DIR", None)
+    env.pop("FHT_OVERWRITE", None)
+    result = subprocess.run([sys.executable, "-B", path] + args, cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert "refusing to overwrite existing output" in result.stderr, result.stderr
+    assert target.read_bytes() == b"original"
+    assert os.listdir(tmp_path) == ["existing_output"]

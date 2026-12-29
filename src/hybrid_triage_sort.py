@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 import hybrid_triage_clients as clients  # noqa: E402
 from hybrid_triage_router import (ASTRA, DEFAULT_RULE, RULES, SONNET, answer_from_parsed, escalates,  # noqa: E402
                                   estimate_usd, models_for, norm_task, order_queue, route)
+import safe_output
 
 SIZE = {"task_a": 256, "task_b": 640}
 ORIGINAL_NAMES = ("manifest.json", "prefill.json")
@@ -129,7 +130,11 @@ def build_panels(task, items, pack_dir, video, panel_dir, panels_root=None):
             imgs[name] = crop_padded(vid.read(it["frame"] + off), x0, y0, S)
         for k, im in imgs.items():
             fp = os.path.join(panel_dir, f"{it['id']}_{k}.png")
-            cv2.imwrite(fp, im)
+            ok, encoded = cv2.imencode(".png", im)
+            if not ok:
+                raise RuntimeError(f"cannot encode panel {fp}")
+            with safe_output.cli_open(fp, "wb") as fh:
+                fh.write(encoded.tobytes())
             panels[k] = open(fp, "rb").read()
         it["crop_window_used"] = [x0, y0, S, S]
         out[it["id"]] = panels
@@ -172,7 +177,7 @@ def write_sorted(out_dir, man, pre, items, decisions):
             dst["frames"] = new_frames
             dst["triage_sorted"] = {"version": "v1.0", "note": "Reordered copy; original file unchanged. No frames removed."}
         fp = os.path.join(out_dir, name)
-        with open(fp, "w") as fh:
+        with safe_output.cli_open(fp, "w") as fh:
             json.dump(dst, fh, indent=1)
         written.append(fp)
     return order, written
@@ -190,6 +195,7 @@ def main(argv=None):
     ap.add_argument("--out-dir", default=None, help="where to write outputs (default: the pack directory)")
     ap.add_argument("--cache", default=None, help="JSONL cache path (default: <out-dir>/triage_cache.jsonl)")
     ap.add_argument("--panels-root", default=None, help="root for pre-built panel paths in list manifests")
+    safe_output.add_cli_args(ap)
     a = ap.parse_args(argv)
 
     task = norm_task(a.task)
@@ -200,6 +206,16 @@ def main(argv=None):
     out_dir = a.out_dir or pack_dir
     originals = {name: os.path.join(pack_dir, name) for name in ORIGINAL_NAMES if os.path.exists(os.path.join(pack_dir, name))}
     before = {name: open(path, "rb").read() for name, path in originals.items()}
+    targets = [os.path.join(out_dir, "triage_report.json")]
+    if not a.dry_run:
+        if man is not None:
+            targets.append(os.path.join(out_dir, "manifest_sorted.json"))
+        if pre is not None:
+            targets.append(os.path.join(out_dir, "prefill_sorted.json"))
+    for it in items:
+        if not it.get("panels") and it.get("frame") is not None:
+            targets.extend(os.path.join(out_dir, "triage_panels", f"{it['id']}_{k}.png") for k in ("tm4", "t", "tp4"))
+    safe_output.configure_cli(a, targets)
     os.makedirs(out_dir, exist_ok=True)
     panels = build_panels(task, items, pack_dir, a.video, os.path.join(out_dir, "triage_panels"), a.panels_root)
     n = len(items)
@@ -211,7 +227,7 @@ def main(argv=None):
         report["note"] = "dry run: panels built, no API calls made, no sorted manifest written"
         if a.max_usd is not None and est > a.max_usd:
             report["warning"] = "upper-bound estimate $%.4f exceeds --max-usd $%.4f" % (est, a.max_usd)
-        json.dump(report, open(os.path.join(out_dir, "triage_report.json"), "w"), indent=1)
+        json.dump(report, safe_output.cli_open(os.path.join(out_dir, "triage_report.json"), "w"), indent=1)
         print(json.dumps(report, indent=1))
         for name, path in originals.items():
             assert open(path, "rb").read() == before[name]
@@ -252,7 +268,7 @@ def main(argv=None):
         tier_counts={str(t): sum(1 for o in order if o["tier"] == t) for t in (1, 2, 3)},
         items_out=len(order), written=written, queue=sorted(rows, key=lambda r: r["rank"]))
     assert report["items_out"] == n
-    json.dump(report, open(os.path.join(out_dir, "triage_report.json"), "w"), indent=1)
+    json.dump(report, safe_output.cli_open(os.path.join(out_dir, "triage_report.json"), "w"), indent=1)
     print(json.dumps({k: v for k, v in report.items() if k != "queue"}, indent=1))
     for name, path in originals.items():
         assert open(path, "rb").read() == before[name]

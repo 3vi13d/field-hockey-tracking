@@ -28,6 +28,7 @@ from ball_physics_filter import (
     load_exclude_polygons,
     reject_bounce_spikes,
 )
+import safe_output
 
 
 def build_gap_targets(track, max_gap=25, max_speed=45.0, homography=None, fps=29.97, max_pitch_speed=40.0):
@@ -653,7 +654,9 @@ def main():
     ap.add_argument('--interp_max_pitch_speed', type=float, default=35.0)
     ap.add_argument('--device', default='cpu')
     ap.add_argument('--threads', type=int, default=8)
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
     data = json.load(open(a.inp))
     raw_frames = data['frames']
@@ -715,7 +718,7 @@ def main():
         'n_interpolated': len(filled),
         'homography_used': homography is not None,
     }
-    json.dump(out_obj, open(a.out, 'w'))
+    json.dump(out_obj, safe_output.cli_open(a.out, 'w'))
     print(f"{a.out}: targets={roi_stats['n_targets']} hits={roi_stats['n_hits']} "
           f"(int={roi_stats['n_interior_hits']} fwd={roi_stats['n_ext_fwd']} bwd={roi_stats['n_ext_bwd']}) "
           f"interp={len(filled)} ({roi_stats['runtime_s']:.2f}s)")

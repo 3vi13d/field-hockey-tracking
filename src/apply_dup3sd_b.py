@@ -171,12 +171,14 @@ for key, v in list(drawn.items()):
 # the box with stronger clean reads.
 dropped = []
 frames = set(fi for fi, tid in drawn)
+by_frame = defaultdict(list)
+for key in drawn:
+    by_frame[key[0]].append(key)
 for fi in frames:
     groups = defaultdict(list)
-    for (f, tid), v in drawn.items():
-        if f != fi:
-            continue
-        n = lab(v)
+    for key in by_frame[fi]:
+        tid = key[1]
+        n = lab(drawn.get(key))
         if n is None or not visible(fi, tid):
             continue
         groups[n].append(tid)
@@ -201,12 +203,14 @@ for fi in frames:
 
 # recount visible duplicate names
 left = 0
+by_frame = defaultdict(list)
+for key in drawn:
+    by_frame[key[0]].append(key)
 for fi in frames:
     groups = defaultdict(int)
-    for (f, tid), v in drawn.items():
-        if f != fi:
-            continue
-        n = lab(v)
+    for key in by_frame[fi]:
+        tid = key[1]
+        n = lab(drawn.get(key))
         if n is None or not visible(fi, tid):
             continue
         if team.get((fi, tid)) != 'A':

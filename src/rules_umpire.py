@@ -3,7 +3,8 @@
 Usage: rules_umpire.py RULES_ARGS --umpire UMPIRE_ARGS
 The umpire output goes to the umpire subfolder and is the same as running rules_layer.py and then
 umpire_kit.py. The rules subfolder keeps the rules lookup and report. The umpire samples are decoded
-while the rules layer runs. Name conservation runs on the dup3sd_b names first.
+while the rules layer runs. Name conservation runs on the dup3sd_b names first. With --ball BALL.json the ball
+round-trip filter also runs on the finished tracks and writes ball_round_trip.json into the umpire subfolder.
 """
 import gc
 import json
@@ -71,6 +72,11 @@ def main(argv=None):
         i = argv.index('--kit-restore')
         kit_lookup = argv[i + 1]
         del argv[i:i + 2]
+    ball_path = None
+    if '--ball' in argv:
+        i = argv.index('--ball')
+        ball_path = argv[i + 1]
+        del argv[i:i + 2]
     cut = argv.index('--umpire')
     ra = rl.parse(argv[:cut])
     root = os.path.abspath(ra.root)
@@ -111,6 +117,14 @@ def main(argv=None):
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
         if seed is not None:
             wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
+        if ball_path:
+            import ball_round_trip as brt
+            z = np.load(ra.homography)
+            with open(ball_path) as f:
+                ball = json.load(f)
+            fixed = brt.fix_round_trips(ball, T3, z['H_img_to_pitch_yd'], z['valid_mask'])
+            with wg.guarded_open(os.path.join(udir, 'ball_round_trip.json'), 'w') as f:
+                f.write(json.dumps(fixed))
     finally:
         if gc_on:
             gc.enable()

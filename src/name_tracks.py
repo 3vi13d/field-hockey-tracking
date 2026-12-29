@@ -22,10 +22,10 @@ def _drawn_json(drawn):
             for (fi, tid), v in drawn.items()}
 
 
-def name_tracks(tracks, reads, kit=None, roster=None, team="A"):
+def name_tracks(tracks, reads, kit=None, roster=None, team="A", team_lookup=None):
     parsed = parse_reads(reads)
     state = split_and_name(tracks, parsed, kit=kit, roster=roster, team=team)
-    state = confirm_single_digits(state, tracks, parsed, kit=kit, roster=roster, team=team)
+    state = confirm_single_digits(state, tracks, parsed, kit=kit, roster=roster, team=team, team_lookup=team_lookup)
     state = apply_carry_over(state, tracks, parsed, roster=roster, team=team)
     state = apply_camera_pan(state, tracks, team=team)
     return state
@@ -38,6 +38,7 @@ def main():
     ap.add_argument("--kit", default=None)
     ap.add_argument("--roster", default=None)
     ap.add_argument("--team", default="A")
+    ap.add_argument("--team-lookup", default=None, help="per-piece shirt and sock decisions from the offline team gate")
     ap.add_argument("--out", required=True)
     ap.add_argument("--overwrite", action="store_true",
                     help="allow replacing an existing --out file; the old file is backed up first")
@@ -47,7 +48,8 @@ def main():
     reads = json.load(open(a.reads))
     kit = json.load(open(a.kit)) if a.kit else {}
     roster = json.load(open(a.roster)) if a.roster else None
-    state = name_tracks(tracks, reads, kit=kit, roster=roster, team=a.team)
+    team_lookup = json.load(open(a.team_lookup))["pieces"] if a.team_lookup else None
+    state = name_tracks(tracks, reads, kit=kit, roster=roster, team=a.team, team_lookup=team_lookup)
     payload = dict(
         pieces=state["pieces"],
         names={str(k): v for k, v in state["names"].items()},

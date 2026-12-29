@@ -52,7 +52,10 @@ def main():
     wg.set_run_dir(a.run_dir)
     with open(a.lookup,'rb') as f:L=pickle.load(f)
     with open(a.drawn_in,'rb') as f:D=pickle.load(f)
-    with open(a.tracks_in) as f:T=json.load(f)
+    if a.tracks_in.endswith('.pkl'):
+        with open(a.tracks_in,'rb') as f:T=pickle.load(f)
+    else:
+        with open(a.tracks_in) as f:T=json.load(f)
     out,T=apply_lookup(D,T,L)
     wg.dump_pickle(out,os.path.join(a.run_dir,os.path.basename(a.drawn_out)))
     if a.tracks_out:

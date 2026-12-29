@@ -13,12 +13,18 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kit_team_restore as ktr
 import rules_layer as rl
 import umpire_kit as uk
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
+    argv = list(sys.argv[1:] if argv is None else argv)
+    kit_lookup = None
+    if '--kit-restore' in argv:
+        i = argv.index('--kit-restore')
+        kit_lookup = argv[i + 1]
+        del argv[i:i + 2]
     cut = argv.index('--umpire')
     ra = rl.parse(argv[:cut])
     root = os.path.abspath(ra.root)
@@ -36,6 +42,7 @@ def main(argv=None):
             early = (req, pool.submit(uk.read_frames, ua.video, req)) if req else None
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
+        restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
@@ -47,6 +54,8 @@ def main(argv=None):
             f.write(json.dumps(T3))
         wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
+        if restored is not None:
+            wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
     finally:
         if gc_on:
             gc.enable()

@@ -920,6 +920,14 @@ def main():
         min_margin=a.min_margin,
         enable_clahe_fallback=a.clahe_fallback,
     )
+    import os as _os
+    _override = _os.path.join(_os.path.dirname(_os.path.abspath(a.out)), "player_profiles_roster_override.json")
+    if not _os.path.isfile(_override):
+        _override = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "player_profiles_roster_override.json")
+    if _os.path.isfile(_override):
+        with open(_override, encoding="utf-8") as _f:
+            _add = json.load(_f)["add"]
+        result["summary"]["roster_additions"] = _add
     with safe_output.cli_open(a.out, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
     print(json.dumps(result["summary"]))

@@ -297,12 +297,24 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
     if profiles_map:
         roster = {str(v["jersey_number"]) for v in profiles_map.values()
                   if isinstance(v, dict) and v.get("jersey_number") is not None and v.get("player_name")}
+    if profiles is not None:
+        try:
+            roster = set(roster or set()) | set(qc.profile_roster_additions(profiles_path, profiles))
+        except (ValueError, OSError, AttributeError) as e:
+            roster_problem = str(e)
+        else:
+            roster_problem = None
+    else:
+        roster_problem = None
     if reads_problem:
         checks["propagated_name_conflict"] = fail(reads_problem)
+    elif roster_problem:
+        checks["propagated_name_conflict"] = fail(f"profile roster override: {roster_problem}")
     elif profiles is None:
         checks["propagated_name_conflict"] = fail(f"player profiles {p_err}")
     else:
-        checks["propagated_name_conflict"] = qc.check_propagated_name_conflict(tracks, reads, roster)
+        pieces = qc.load_conflict_pieces(tracks_path, drawn_path)
+        checks["propagated_name_conflict"] = qc.check_propagated_name_conflict(tracks, reads, roster, piece_of=pieces)
     checks["same_name_two_tracks"] = qc.check_same_name_two_tracks(tracks)
     name_once = qc.check_team_a_name_once_per_frame
     if profiles is None:

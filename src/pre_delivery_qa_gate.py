@@ -728,7 +728,10 @@ def run_gate(tracks_path, ball_path, homography_path, video=None, source=None, f
         pp = json.load(open(profiles_path))
         pp = pp.get("tracks", pp)
         roster = {str(v["jersey_number"]) for v in pp.values() if isinstance(v, dict) and v.get("jersey_number") is not None}
-    checks["propagated_name_conflict"] = q4.check_propagated_name_conflict(tracks, reads, roster)
+    if roster is not None and profiles_path and not roster_path:
+        roster = set(roster) | set(q4.profile_roster_additions(profiles_path, json.load(open(profiles_path))))
+    checks["propagated_name_conflict"] = q4.check_propagated_name_conflict(
+        tracks, reads, roster, piece_of=q4.load_conflict_pieces(tracks_path))
     checks["same_name_two_tracks"] = q4.check_same_name_two_tracks(tracks)
     checks["team_a_name_once_per_frame"] = q4.check_team_a_name_once_per_frame(tracks, profiles_map)
     checks["relink_speed"] = q4.check_relink_speed(tracks)

@@ -97,6 +97,9 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
                 image_size=(1920, 1080)):
     gate, qc = load_base_modules()
     cfg_path = games_config or str(HERE.parent / "configs" / "qa_v6_games.json")
+    local_cfg = HERE.parent / "configs" / "qa_v6_games.local.json"
+    if not games_config and local_cfg.is_file():
+        cfg_path = str(local_cfg)  # local game ids and paths, not committed
     cfg = json.load(open(cfg_path))
     games = cfg["games"]
     checks = {}
@@ -391,7 +394,9 @@ def regression_check(game_id, game, root, drawn_path, tracks_path, base_drawn_pa
         if not os.path.isfile(cp):
             return fail(f"regression cases missing: {cp}", rule=rule)
         cases = drc.load_cases(cp)
-        now = [dict(id=r["id"], status=r["status"]) for r in drc.score_cases(cases, drawn, drc.index_tracks(tracks))]
+        now = [dict(id=r["id"], status=r["status"],
+                    **({"to_confirm": True} if r.get("to_confirm") else {}))
+               for r in drc.score_cases(cases, drawn, drc.index_tracks(tracks))]
         base = [dict(id=r["id"], status=r["status"]) for r in drc.score_cases(cases, base_drawn, drc.index_tracks(base_tracks))]
     else:
         gp = os.path.join(root, reg["identity_gt"])
@@ -401,19 +406,41 @@ def regression_check(game_id, game, root, drawn_path, tracks_path, base_drawn_pa
         now = q6.score_game_a_cases(gt, drawn, tracks)
         base = q6.score_game_a_cases(gt, base_drawn, base_tracks)
 
+    extra_path = reg.get("extra_cases")
+    if extra_path:
+        import regression_cases as drc
+        ep = HERE.parent / extra_path
+        extra, err = _read_json(str(ep))
+        if err or not isinstance(extra, dict) or not extra.get("cases"):
+            return fail(f"extra regression cases {err or 'empty'}: {ep}", rule=rule)
+        if extra.get("game_id") != game_id:
+            return fail(f"extra regression cases are for another game: {ep}", rule=rule)
+        try:
+            now += [dict(id=r["id"], status=r["status"],
+                         **({"to_confirm": True} if r.get("to_confirm") else {}))
+                    for r in drc.score_cases(extra, drawn, drc.index_tracks(tracks))]
+            base += [dict(id=r["id"], status=r["status"])
+                     for r in drc.score_cases(extra, base_drawn, drc.index_tracks(base_tracks))]
+        except (KeyError, TypeError, ValueError) as e:
+            return fail(f"extra regression cases invalid: {ep}: {e}", rule=rule)
+
     accepted = []
     rec_path = promotion_record or (os.path.join(root, game["promotion_record"]) if game.get("promotion_record") else None)
     if rec_path and os.path.isfile(rec_path):
         rec, _ = _read_json(rec_path)
         if isinstance(rec, dict):
             accepted = list(rec.get("accepted_trade_offs") or [])
-    worse, acc = q6.compare_cases(now, base, set(accepted))
+    pending = {r["id"] for r in now if r.get("to_confirm")}
+    worse, acc = q6.compare_cases([r for r in now if r["id"] not in pending], base, set(accepted))
     base_by = {r["id"]: r["status"] for r in base}
     table = [dict(id=r["id"], status=r["status"], base=base_by.get(r["id"]),
-                  **({"share": r["share"]} if "share" in r else {})) for r in now]
-    return dict(status="FAIL" if worse else "PASS", cases=len(now),
-                passing=sum(r["status"] == "pass" for r in now),
-                not_passing=[r["id"] for r in now if r["status"] != "pass"],
+                  **({"share": r["share"]} if "share" in r else {}),
+                  **({"to_confirm": True} if r["id"] in pending else {})) for r in now]
+    enforced = [r for r in now if r["id"] not in pending]
+    return dict(status="FAIL" if worse else "PASS", cases=len(enforced),
+                passing=sum(r["status"] == "pass" for r in enforced),
+                not_passing=[r["id"] for r in enforced if r["status"] != "pass"],
+                to_confirm=[dict(id=r["id"], status=r["status"]) for r in now if r["id"] in pending],
                 worse_than_base=worse, accepted_worse=acc, accepted_trade_offs=accepted,
                 base_version=reg.get("base_version"), per_case=table, rule=rule)
 

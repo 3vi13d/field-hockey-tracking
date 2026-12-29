@@ -36,7 +36,7 @@ def tracks(frames):
         for fi, rows in frames.items()]})
 
 
-class RegressionCasesTest(unittest.TestCase):
+class DnRegressionCasesTest(unittest.TestCase):
     def setUp(self):
         self.cases = rc.load_cases(CASES)
 
@@ -45,14 +45,15 @@ class RegressionCasesTest(unittest.TestCase):
 
     def test_case_file_has_all_cases(self):
         ids = [c["id"] for c in self.cases["cases"]]
-        self.assertEqual(len(ids), 18)
+        original = [cid for cid in ids if not cid.startswith("game_b_single_digit_")]
+        self.assertEqual(len(original), 18)
         for cid in ("game_b_0141_visible_numbers_named", "game_b_0147_t106_umpire_not_player", "game_b_0147_t933_p13_13", "game_b_0020_p13_lost_name_carried",
                     "game_b_0435_gk_tag_wrong_player", "game_b_0435_t292_umpire_not_player", "game_b_0506_two_gk_same_end",
                     "game_b_0506_t315_coach_not_player"):
             self.assertIn(cid, ids)
         coach = next(c for c in self.cases["cases"] if c["id"] == "game_b_0506_t315_coach_not_player")
         self.assertEqual(coach["checks"][0]["expect_role"], "coach / non-player")
-        self.assertEqual(len(set(ids)), 18)
+        self.assertEqual(len(set(ids)), len(ids))
         self.assertIn("game A", self.cases["about"])
         self.assertNotIn("tam_vs_", json.dumps(self.cases))
 
@@ -162,8 +163,7 @@ class RegressionCasesTest(unittest.TestCase):
         self.assertEqual(t["passed"], 1)
 
 
-
-    def test_0141_track84_requires_24(self):
+    def test_0141_track84_requires_24_p24(self):
         case = next(c for c in self.cases["cases"] if c["id"] == "game_b_0141_visible_numbers_named")
         check = next(c for c in case["checks"] if c["id"] == "t84")
         self.assertEqual((check["expect_number"], check["expect_name"]), ("24", "#24"))

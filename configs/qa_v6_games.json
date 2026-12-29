@@ -58,7 +58,8 @@
         "identity_gt": "ground_truth/identity_gt.json",
         "base_drawn": "v6_19_20261228_204619/game_a_v6_19_drawn.pkl",
         "base_tracks": "qa_v6_19_20261228_210940/tracks_local_v6_19.json",
-        "base_version": "v6.19"
+        "base_version": "v6.19",
+        "extra_cases": "configs/game_a_regression_cases.json"
       },
       "promotion_record": "v6_19_promotion_20261228_213342/scorecard.json"
     },

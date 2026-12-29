@@ -1,0 +1,1095 @@
+{
+ "schema_version": 1,
+ "game": "game A",
+ "game_id": "game_a",
+ "about": "Permanent game A single-digit and digit-confusion regression cases, scored on the final drawn output alongside the owner's corrections in ground_truth/identity_gt.json. the owner's label files are unchanged. Cases with to_confirm are reported but do not fail the gate until the owner confirms them.",
+ "fps": 29.97,
+ "cases": [
+  {
+   "id": "game_a_single_digit_1_p1",
+   "moment": "04:24",
+   "frames": [7918, 7922],
+   "checks": [
+    {
+     "id": "t351",
+     "track_ids": [351],
+     "ref_frame": 7920,
+     "pitch": [38.6, 6.2],
+     "expect_number": "1",
+     "expect_name": "#1",
+     "expect_team": "A",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [7918, 7922],
+     "reference_boxes": {
+      "7918": [176.2, 817.3, 234.4, 995.5],
+      "7919": [176.3, 818.8, 233.8, 997.9],
+      "7920": [177.5, 821.4, 233.7, 1001.0],
+      "7921": [171.6, 821.9, 233.1, 1005.0],
+      "7922": [163.2, 825.4, 230.1, 1005.5]
+     }
+    }
+   ],
+   "source": "the owner confirmed 28 Dec 2026",
+   "note": "#1 must be drawn on this box. v6.16d marks track 351 as staff (known bug)",
+   "player_number": "1",
+   "to_confirm": false
+  },
+  {
+   "id": "game_a_single_digit_1_p1_confusion",
+   "moment": "04:24",
+   "frames": [7918, 7922],
+   "checks": [
+    {
+     "id": "t351_no_double_digit",
+     "track_ids": [351],
+     "ref_frame": 7920,
+     "pitch": [38.6, 6.2],
+     "forbid_numbers": ["11", "13", "21"],
+     "forbid_double_digit": true,
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [7918, 7922],
+     "reference_boxes": {
+      "7918": [176.2, 817.3, 234.4, 995.5],
+      "7919": [176.3, 818.8, 233.8, 997.9],
+      "7920": [177.5, 821.4, 233.7, 1001.0],
+      "7921": [171.6, 821.9, 233.1, 1005.0],
+      "7922": [163.2, 825.4, 230.1, 1005.5]
+     }
+    },
+    {
+     "id": "t944_11_not_1",
+     "track_ids": [944],
+     "ref_frame": 25106,
+     "pitch": [1.3, 32.1],
+     "forbid_numbers": ["1"],
+     "truth_number": "11",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25106, 25108],
+     "reference_boxes": {
+      "25106": [284.5, 639.6, 318.1, 734.3],
+      "25107": [285.9, 639.8, 319.9, 735.0],
+      "25108": [287.4, 639.2, 321.7, 736.1]
+     }
+    },
+    {
+     "id": "t1248_13_not_1",
+     "track_ids": [1248],
+     "ref_frame": 2565,
+     "pitch": [29.4, 32.5],
+     "forbid_numbers": ["1"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2563, 2567],
+     "reference_boxes": {
+      "2563": [944.7, 414.5, 1038.6, 616.9],
+      "2564": [924.9, 410.7, 1022.5, 615.9],
+      "2565": [901.6, 408.8, 1001.6, 616.3],
+      "2566": [869.6, 408.6, 976.4, 612.4],
+      "2567": [835.4, 409.9, 945.2, 610.2]
+     }
+    },
+    {
+     "id": "t1008_14_not_1",
+     "track_ids": [1008],
+     "ref_frame": 27308,
+     "pitch": [47.8, -1.4],
+     "forbid_numbers": ["1"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27306, 27310],
+     "reference_boxes": {
+      "27306": [406.5, 813.0, 502.1, 1041.0],
+      "27307": [391.2, 813.4, 495.4, 1057.1],
+      "27308": [374.9, 814.7, 484.1, 1066.8],
+      "27309": [363.7, 820.8, 474.7, 1067.3],
+      "27310": [338.5, 825.1, 460.7, 1063.7]
+     }
+    },
+    {
+     "id": "t190_20_not_1",
+     "track_ids": [190],
+     "ref_frame": 4860,
+     "pitch": [52.2, 38.3],
+     "forbid_numbers": ["1"],
+     "truth_number": "20",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [4858, 4862],
+     "reference_boxes": {
+      "4858": [751.3, 365.8, 806.1, 483.7],
+      "4859": [748.2, 370.0, 799.7, 484.8],
+      "4860": [745.1, 373.5, 792.9, 486.0],
+      "4861": [741.4, 376.1, 786.0, 486.8],
+      "4862": [737.8, 375.9, 778.2, 488.6]
+     }
+    },
+    {
+     "id": "t959_21_not_1",
+     "track_ids": [959],
+     "ref_frame": 25887,
+     "pitch": [54.1, 9.2],
+     "forbid_numbers": ["1"],
+     "truth_number": "21",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25885, 25889],
+     "reference_boxes": {
+      "25885": [1443.4, 859.7, 1546.1, 1080.0],
+      "25886": [1424.2, 846.5, 1535.6, 1080.0],
+      "25887": [1411.0, 829.6, 1514.8, 1076.2],
+      "25888": [1400.9, 815.7, 1493.9, 1057.0],
+      "25889": [1390.6, 799.8, 1476.5, 1032.3]
+     }
+    },
+    {
+     "id": "t283_22_not_1",
+     "track_ids": [283],
+     "ref_frame": 6498,
+     "pitch": [101.2, 28.6],
+     "forbid_numbers": ["1"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [6496, 6500],
+     "reference_boxes": {
+      "6496": [886.7, 405.7, 974.0, 663.5],
+      "6497": [887.3, 405.0, 976.6, 667.0],
+      "6498": [890.2, 413.3, 987.5, 668.5],
+      "6499": [898.7, 413.2, 993.6, 669.5],
+      "6500": [909.4, 429.0, 1000.0, 675.3]
+     }
+    }
+   ],
+   "source": "the owner confirmed 28 Dec 2026",
+   "note": "No double-digit name on #1; her name must not be drawn on any confirmed double-digit player.",
+   "player_number": "1",
+   "to_confirm": false
+  },
+  {
+   "id": "game_a_single_digit_2_p2",
+   "moment": "13:38",
+   "frames": [24540, 24544],
+   "checks": [
+    {
+     "id": "t2762",
+     "track_ids": [2762],
+     "ref_frame": 24542,
+     "pitch": [39.7, 38.9],
+     "expect_number": "2",
+     "expect_name": "#2",
+     "expect_team": "A",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [24540, 24544],
+     "reference_boxes": {
+      "24540": [1139.0, 609.2, 1196.5, 819.7],
+      "24541": [1156.0, 608.0, 1214.9, 818.5],
+      "24542": [1169.9, 606.6, 1235.2, 817.5],
+      "24543": [1188.7, 605.4, 1257.8, 816.6],
+      "24544": [1210.0, 603.7, 1280.6, 815.7]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_211",
+   "note": "#2 must be drawn on this box.",
+   "player_number": "2"
+  },
+  {
+   "id": "game_a_single_digit_2_p2_confusion",
+   "moment": "13:38",
+   "frames": [24540, 24544],
+   "checks": [
+    {
+     "id": "t2762_no_double_digit",
+     "track_ids": [2762],
+     "ref_frame": 24542,
+     "pitch": [39.7, 38.9],
+     "forbid_numbers": ["20", "22", "24"],
+     "forbid_double_digit": true,
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [24540, 24544],
+     "reference_boxes": {
+      "24540": [1139.0, 609.2, 1196.5, 819.7],
+      "24541": [1156.0, 608.0, 1214.9, 818.5],
+      "24542": [1169.9, 606.6, 1235.2, 817.5],
+      "24543": [1188.7, 605.4, 1257.8, 816.6],
+      "24544": [1210.0, 603.7, 1280.6, 815.7]
+     }
+    },
+    {
+     "id": "same_moment_t908_14_not_2",
+     "track_ids": [908],
+     "ref_frame": 24542,
+     "forbid_numbers": ["2"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [24540, 24544],
+     "reference_boxes": {
+      "24540": [739.3, 819.4, 813.2, 996.1],
+      "24541": [759.5, 817.7, 829.3, 996.0],
+      "24542": [783.4, 817.5, 850.4, 994.6],
+      "24543": [810.7, 816.4, 873.9, 994.6],
+      "24544": [838.0, 817.0, 897.3, 994.5]
+     }
+    },
+    {
+     "id": "t944_11_not_2",
+     "track_ids": [944],
+     "ref_frame": 25106,
+     "pitch": [1.3, 32.1],
+     "forbid_numbers": ["2"],
+     "truth_number": "11",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25106, 25108],
+     "reference_boxes": {
+      "25106": [284.5, 639.6, 318.1, 734.3],
+      "25107": [285.9, 639.8, 319.9, 735.0],
+      "25108": [287.4, 639.2, 321.7, 736.1]
+     }
+    },
+    {
+     "id": "t1248_13_not_2",
+     "track_ids": [1248],
+     "ref_frame": 2565,
+     "pitch": [29.4, 32.5],
+     "forbid_numbers": ["2"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2563, 2567],
+     "reference_boxes": {
+      "2563": [944.7, 414.5, 1038.6, 616.9],
+      "2564": [924.9, 410.7, 1022.5, 615.9],
+      "2565": [901.6, 408.8, 1001.6, 616.3],
+      "2566": [869.6, 408.6, 976.4, 612.4],
+      "2567": [835.4, 409.9, 945.2, 610.2]
+     }
+    },
+    {
+     "id": "t1008_14_not_2",
+     "track_ids": [1008],
+     "ref_frame": 27308,
+     "pitch": [47.8, -1.4],
+     "forbid_numbers": ["2"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27306, 27310],
+     "reference_boxes": {
+      "27306": [406.5, 813.0, 502.1, 1041.0],
+      "27307": [391.2, 813.4, 495.4, 1057.1],
+      "27308": [374.9, 814.7, 484.1, 1066.8],
+      "27309": [363.7, 820.8, 474.7, 1067.3],
+      "27310": [338.5, 825.1, 460.7, 1063.7]
+     }
+    },
+    {
+     "id": "t190_20_not_2",
+     "track_ids": [190],
+     "ref_frame": 4860,
+     "pitch": [52.2, 38.3],
+     "forbid_numbers": ["2"],
+     "truth_number": "20",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [4858, 4862],
+     "reference_boxes": {
+      "4858": [751.3, 365.8, 806.1, 483.7],
+      "4859": [748.2, 370.0, 799.7, 484.8],
+      "4860": [745.1, 373.5, 792.9, 486.0],
+      "4861": [741.4, 376.1, 786.0, 486.8],
+      "4862": [737.8, 375.9, 778.2, 488.6]
+     }
+    },
+    {
+     "id": "t959_21_not_2",
+     "track_ids": [959],
+     "ref_frame": 25887,
+     "pitch": [54.1, 9.2],
+     "forbid_numbers": ["2"],
+     "truth_number": "21",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25885, 25889],
+     "reference_boxes": {
+      "25885": [1443.4, 859.7, 1546.1, 1080.0],
+      "25886": [1424.2, 846.5, 1535.6, 1080.0],
+      "25887": [1411.0, 829.6, 1514.8, 1076.2],
+      "25888": [1400.9, 815.7, 1493.9, 1057.0],
+      "25889": [1390.6, 799.8, 1476.5, 1032.3]
+     }
+    },
+    {
+     "id": "t283_22_not_2",
+     "track_ids": [283],
+     "ref_frame": 6498,
+     "pitch": [101.2, 28.6],
+     "forbid_numbers": ["2"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [6496, 6500],
+     "reference_boxes": {
+      "6496": [886.7, 405.7, 974.0, 663.5],
+      "6497": [887.3, 405.0, 976.6, 667.0],
+      "6498": [890.2, 413.3, 987.5, 668.5],
+      "6499": [898.7, 413.2, 993.6, 669.5],
+      "6500": [909.4, 429.0, 1000.0, 675.3]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_211",
+   "note": "No double-digit name on #2; her name must not be drawn on any confirmed double-digit player.",
+   "player_number": "2"
+  },
+  {
+   "id": "game_a_single_digit_4_p4",
+   "moment": "01:25",
+   "frames": [2554, 2556],
+   "checks": [
+    {
+     "id": "t78",
+     "track_ids": [78],
+     "ref_frame": 2554,
+     "pitch": [34.7, 29.0],
+     "expect_number": "4",
+     "expect_name": "#4",
+     "expect_team": "A",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2554, 2556],
+     "reference_boxes": {
+      "2554": [1834.4, 481.7, 1912.5, 691.8],
+      "2555": [1814.2, 480.4, 1893.2, 689.4],
+      "2556": [1791.3, 479.2, 1870.7, 685.9]
+     }
+    }
+   ],
+   "source": "the owner correction: ground_truth/identity_gt.json owner_0125_t78_p4",
+   "note": "#4 must be drawn on this box.",
+   "player_number": "4"
+  },
+  {
+   "id": "game_a_single_digit_4_p4_confusion",
+   "moment": "01:25",
+   "frames": [2554, 2556],
+   "checks": [
+    {
+     "id": "t78_no_double_digit",
+     "track_ids": [78],
+     "ref_frame": 2554,
+     "pitch": [34.7, 29.0],
+     "forbid_numbers": ["14"],
+     "forbid_double_digit": true,
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2554, 2556],
+     "reference_boxes": {
+      "2554": [1834.4, 481.7, 1912.5, 691.8],
+      "2555": [1814.2, 480.4, 1893.2, 689.4],
+      "2556": [1791.3, 479.2, 1870.7, 685.9]
+     }
+    },
+    {
+     "id": "same_moment_t1248_13_not_4",
+     "track_ids": [1248],
+     "ref_frame": 2555,
+     "forbid_numbers": ["4"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2554, 2556],
+     "reference_boxes": {
+      "2554": [1100.9, 416.3, 1191.9, 627.6],
+      "2555": [1070.0, 413.0, 1161.8, 626.0],
+      "2556": [1045.7, 411.1, 1137.4, 621.9]
+     }
+    },
+    {
+     "id": "t944_11_not_4",
+     "track_ids": [944],
+     "ref_frame": 25106,
+     "pitch": [1.3, 32.1],
+     "forbid_numbers": ["4"],
+     "truth_number": "11",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25106, 25108],
+     "reference_boxes": {
+      "25106": [284.5, 639.6, 318.1, 734.3],
+      "25107": [285.9, 639.8, 319.9, 735.0],
+      "25108": [287.4, 639.2, 321.7, 736.1]
+     }
+    },
+    {
+     "id": "t1248_13_not_4",
+     "track_ids": [1248],
+     "ref_frame": 2565,
+     "pitch": [29.4, 32.5],
+     "forbid_numbers": ["4"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2563, 2567],
+     "reference_boxes": {
+      "2563": [944.7, 414.5, 1038.6, 616.9],
+      "2564": [924.9, 410.7, 1022.5, 615.9],
+      "2565": [901.6, 408.8, 1001.6, 616.3],
+      "2566": [869.6, 408.6, 976.4, 612.4],
+      "2567": [835.4, 409.9, 945.2, 610.2]
+     }
+    },
+    {
+     "id": "t1008_14_not_4",
+     "track_ids": [1008],
+     "ref_frame": 27308,
+     "pitch": [47.8, -1.4],
+     "forbid_numbers": ["4"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27306, 27310],
+     "reference_boxes": {
+      "27306": [406.5, 813.0, 502.1, 1041.0],
+      "27307": [391.2, 813.4, 495.4, 1057.1],
+      "27308": [374.9, 814.7, 484.1, 1066.8],
+      "27309": [363.7, 820.8, 474.7, 1067.3],
+      "27310": [338.5, 825.1, 460.7, 1063.7]
+     }
+    },
+    {
+     "id": "t190_20_not_4",
+     "track_ids": [190],
+     "ref_frame": 4860,
+     "pitch": [52.2, 38.3],
+     "forbid_numbers": ["4"],
+     "truth_number": "20",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [4858, 4862],
+     "reference_boxes": {
+      "4858": [751.3, 365.8, 806.1, 483.7],
+      "4859": [748.2, 370.0, 799.7, 484.8],
+      "4860": [745.1, 373.5, 792.9, 486.0],
+      "4861": [741.4, 376.1, 786.0, 486.8],
+      "4862": [737.8, 375.9, 778.2, 488.6]
+     }
+    },
+    {
+     "id": "t959_21_not_4",
+     "track_ids": [959],
+     "ref_frame": 25887,
+     "pitch": [54.1, 9.2],
+     "forbid_numbers": ["4"],
+     "truth_number": "21",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25885, 25889],
+     "reference_boxes": {
+      "25885": [1443.4, 859.7, 1546.1, 1080.0],
+      "25886": [1424.2, 846.5, 1535.6, 1080.0],
+      "25887": [1411.0, 829.6, 1514.8, 1076.2],
+      "25888": [1400.9, 815.7, 1493.9, 1057.0],
+      "25889": [1390.6, 799.8, 1476.5, 1032.3]
+     }
+    },
+    {
+     "id": "t283_22_not_4",
+     "track_ids": [283],
+     "ref_frame": 6498,
+     "pitch": [101.2, 28.6],
+     "forbid_numbers": ["4"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [6496, 6500],
+     "reference_boxes": {
+      "6496": [886.7, 405.7, 974.0, 663.5],
+      "6497": [887.3, 405.0, 976.6, 667.0],
+      "6498": [890.2, 413.3, 987.5, 668.5],
+      "6499": [898.7, 413.2, 993.6, 669.5],
+      "6500": [909.4, 429.0, 1000.0, 675.3]
+     }
+    }
+   ],
+   "source": "the owner correction: ground_truth/identity_gt.json owner_0125_t78_p4",
+   "note": "No double-digit name on #4; her name must not be drawn on any confirmed double-digit player.",
+   "player_number": "4"
+  },
+  {
+   "id": "game_a_single_digit_5_p5",
+   "moment": "08:47",
+   "frames": [15794, 15798],
+   "checks": [
+    {
+     "id": "t2191",
+     "track_ids": [2191],
+     "ref_frame": 15796,
+     "pitch": [67.5, 17.5],
+     "expect_number": "5",
+     "expect_name": "#5",
+     "expect_team": "A",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [15794, 15798],
+     "reference_boxes": {
+      "15794": [293.8, 690.0, 361.4, 880.0],
+      "15795": [290.3, 688.1, 356.0, 881.0],
+      "15796": [286.7, 686.9, 351.8, 878.9],
+      "15797": [283.3, 686.7, 348.5, 877.6],
+      "15798": [275.4, 686.6, 345.6, 876.3]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_138",
+   "note": "#5 must be drawn on this box.",
+   "player_number": "5"
+  },
+  {
+   "id": "game_a_single_digit_5_p5_confusion",
+   "moment": "08:47",
+   "frames": [15794, 15798],
+   "checks": [
+    {
+     "id": "t2191_no_double_digit",
+     "track_ids": [2191],
+     "ref_frame": 15796,
+     "pitch": [67.5, 17.5],
+     "forbid_numbers": [],
+     "forbid_double_digit": true,
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [15794, 15798],
+     "reference_boxes": {
+      "15794": [293.8, 690.0, 361.4, 880.0],
+      "15795": [290.3, 688.1, 356.0, 881.0],
+      "15796": [286.7, 686.9, 351.8, 878.9],
+      "15797": [283.3, 686.7, 348.5, 877.6],
+      "15798": [275.4, 686.6, 345.6, 876.3]
+     }
+    },
+    {
+     "id": "same_moment_t598_22_not_5",
+     "track_ids": [598],
+     "ref_frame": 15796,
+     "forbid_numbers": ["5"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [15794, 15798],
+     "reference_boxes": {
+      "15794": [651.4, 542.9, 698.2, 660.1],
+      "15795": [652.3, 542.5, 697.5, 659.9],
+      "15796": [653.5, 543.7, 696.9, 659.6],
+      "15797": [654.1, 543.8, 696.3, 659.6],
+      "15798": [653.4, 544.2, 695.2, 659.5]
+     }
+    },
+    {
+     "id": "t944_11_not_5",
+     "track_ids": [944],
+     "ref_frame": 25106,
+     "pitch": [1.3, 32.1],
+     "forbid_numbers": ["5"],
+     "truth_number": "11",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25106, 25108],
+     "reference_boxes": {
+      "25106": [284.5, 639.6, 318.1, 734.3],
+      "25107": [285.9, 639.8, 319.9, 735.0],
+      "25108": [287.4, 639.2, 321.7, 736.1]
+     }
+    },
+    {
+     "id": "t1248_13_not_5",
+     "track_ids": [1248],
+     "ref_frame": 2565,
+     "pitch": [29.4, 32.5],
+     "forbid_numbers": ["5"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2563, 2567],
+     "reference_boxes": {
+      "2563": [944.7, 414.5, 1038.6, 616.9],
+      "2564": [924.9, 410.7, 1022.5, 615.9],
+      "2565": [901.6, 408.8, 1001.6, 616.3],
+      "2566": [869.6, 408.6, 976.4, 612.4],
+      "2567": [835.4, 409.9, 945.2, 610.2]
+     }
+    },
+    {
+     "id": "t1008_14_not_5",
+     "track_ids": [1008],
+     "ref_frame": 27308,
+     "pitch": [47.8, -1.4],
+     "forbid_numbers": ["5"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27306, 27310],
+     "reference_boxes": {
+      "27306": [406.5, 813.0, 502.1, 1041.0],
+      "27307": [391.2, 813.4, 495.4, 1057.1],
+      "27308": [374.9, 814.7, 484.1, 1066.8],
+      "27309": [363.7, 820.8, 474.7, 1067.3],
+      "27310": [338.5, 825.1, 460.7, 1063.7]
+     }
+    },
+    {
+     "id": "t190_20_not_5",
+     "track_ids": [190],
+     "ref_frame": 4860,
+     "pitch": [52.2, 38.3],
+     "forbid_numbers": ["5"],
+     "truth_number": "20",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [4858, 4862],
+     "reference_boxes": {
+      "4858": [751.3, 365.8, 806.1, 483.7],
+      "4859": [748.2, 370.0, 799.7, 484.8],
+      "4860": [745.1, 373.5, 792.9, 486.0],
+      "4861": [741.4, 376.1, 786.0, 486.8],
+      "4862": [737.8, 375.9, 778.2, 488.6]
+     }
+    },
+    {
+     "id": "t959_21_not_5",
+     "track_ids": [959],
+     "ref_frame": 25887,
+     "pitch": [54.1, 9.2],
+     "forbid_numbers": ["5"],
+     "truth_number": "21",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25885, 25889],
+     "reference_boxes": {
+      "25885": [1443.4, 859.7, 1546.1, 1080.0],
+      "25886": [1424.2, 846.5, 1535.6, 1080.0],
+      "25887": [1411.0, 829.6, 1514.8, 1076.2],
+      "25888": [1400.9, 815.7, 1493.9, 1057.0],
+      "25889": [1390.6, 799.8, 1476.5, 1032.3]
+     }
+    },
+    {
+     "id": "t283_22_not_5",
+     "track_ids": [283],
+     "ref_frame": 6498,
+     "pitch": [101.2, 28.6],
+     "forbid_numbers": ["5"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [6496, 6500],
+     "reference_boxes": {
+      "6496": [886.7, 405.7, 974.0, 663.5],
+      "6497": [887.3, 405.0, 976.6, 667.0],
+      "6498": [890.2, 413.3, 987.5, 668.5],
+      "6499": [898.7, 413.2, 993.6, 669.5],
+      "6500": [909.4, 429.0, 1000.0, 675.3]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_138",
+   "note": "No double-digit name on #5; her name must not be drawn on any confirmed double-digit player.",
+   "player_number": "5"
+  },
+  {
+   "id": "game_a_single_digit_8_p8",
+   "moment": "15:05",
+   "frames": [27131, 27135],
+   "checks": [
+    {
+     "id": "t965",
+     "track_ids": [965],
+     "ref_frame": 27133,
+     "pitch": [49.3, -1.9],
+     "expect_number": "8",
+     "expect_name": "#8",
+     "expect_team": "A",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27131, 27135],
+     "reference_boxes": {
+      "27131": [558.0, 797.4, 671.0, 1062.9],
+      "27132": [548.5, 796.0, 665.5, 1059.5],
+      "27133": [547.2, 793.7, 663.8, 1057.7],
+      "27134": [548.5, 790.7, 665.1, 1060.4],
+      "27135": [548.2, 790.3, 666.5, 1061.5]
+     }
+    }
+   ],
+   "source": "the owner confirmed 28 Dec 2026",
+   "note": "#8 must be drawn on this box.",
+   "player_number": "8",
+   "to_confirm": false
+  },
+  {
+   "id": "game_a_single_digit_8_p8_confusion",
+   "moment": "15:05",
+   "frames": [27131, 27135],
+   "checks": [
+    {
+     "id": "t965_no_double_digit",
+     "track_ids": [965],
+     "ref_frame": 27133,
+     "pitch": [49.3, -1.9],
+     "forbid_numbers": [],
+     "forbid_double_digit": true,
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27131, 27135],
+     "reference_boxes": {
+      "27131": [558.0, 797.4, 671.0, 1062.9],
+      "27132": [548.5, 796.0, 665.5, 1059.5],
+      "27133": [547.2, 793.7, 663.8, 1057.7],
+      "27134": [548.5, 790.7, 665.1, 1060.4],
+      "27135": [548.2, 790.3, 666.5, 1061.5]
+     }
+    },
+    {
+     "id": "t944_11_not_8",
+     "track_ids": [944],
+     "ref_frame": 25106,
+     "pitch": [1.3, 32.1],
+     "forbid_numbers": ["8"],
+     "truth_number": "11",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25106, 25108],
+     "reference_boxes": {
+      "25106": [284.5, 639.6, 318.1, 734.3],
+      "25107": [285.9, 639.8, 319.9, 735.0],
+      "25108": [287.4, 639.2, 321.7, 736.1]
+     }
+    },
+    {
+     "id": "t1248_13_not_8",
+     "track_ids": [1248],
+     "ref_frame": 2565,
+     "pitch": [29.4, 32.5],
+     "forbid_numbers": ["8"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2563, 2567],
+     "reference_boxes": {
+      "2563": [944.7, 414.5, 1038.6, 616.9],
+      "2564": [924.9, 410.7, 1022.5, 615.9],
+      "2565": [901.6, 408.8, 1001.6, 616.3],
+      "2566": [869.6, 408.6, 976.4, 612.4],
+      "2567": [835.4, 409.9, 945.2, 610.2]
+     }
+    },
+    {
+     "id": "t1008_14_not_8",
+     "track_ids": [1008],
+     "ref_frame": 27308,
+     "pitch": [47.8, -1.4],
+     "forbid_numbers": ["8"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27306, 27310],
+     "reference_boxes": {
+      "27306": [406.5, 813.0, 502.1, 1041.0],
+      "27307": [391.2, 813.4, 495.4, 1057.1],
+      "27308": [374.9, 814.7, 484.1, 1066.8],
+      "27309": [363.7, 820.8, 474.7, 1067.3],
+      "27310": [338.5, 825.1, 460.7, 1063.7]
+     }
+    },
+    {
+     "id": "t190_20_not_8",
+     "track_ids": [190],
+     "ref_frame": 4860,
+     "pitch": [52.2, 38.3],
+     "forbid_numbers": ["8"],
+     "truth_number": "20",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [4858, 4862],
+     "reference_boxes": {
+      "4858": [751.3, 365.8, 806.1, 483.7],
+      "4859": [748.2, 370.0, 799.7, 484.8],
+      "4860": [745.1, 373.5, 792.9, 486.0],
+      "4861": [741.4, 376.1, 786.0, 486.8],
+      "4862": [737.8, 375.9, 778.2, 488.6]
+     }
+    },
+    {
+     "id": "t959_21_not_8",
+     "track_ids": [959],
+     "ref_frame": 25887,
+     "pitch": [54.1, 9.2],
+     "forbid_numbers": ["8"],
+     "truth_number": "21",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25885, 25889],
+     "reference_boxes": {
+      "25885": [1443.4, 859.7, 1546.1, 1080.0],
+      "25886": [1424.2, 846.5, 1535.6, 1080.0],
+      "25887": [1411.0, 829.6, 1514.8, 1076.2],
+      "25888": [1400.9, 815.7, 1493.9, 1057.0],
+      "25889": [1390.6, 799.8, 1476.5, 1032.3]
+     }
+    },
+    {
+     "id": "t283_22_not_8",
+     "track_ids": [283],
+     "ref_frame": 6498,
+     "pitch": [101.2, 28.6],
+     "forbid_numbers": ["8"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [6496, 6500],
+     "reference_boxes": {
+      "6496": [886.7, 405.7, 974.0, 663.5],
+      "6497": [887.3, 405.0, 976.6, 667.0],
+      "6498": [890.2, 413.3, 987.5, 668.5],
+      "6499": [898.7, 413.2, 993.6, 669.5],
+      "6500": [909.4, 429.0, 1000.0, 675.3]
+     }
+    }
+   ],
+   "source": "the owner confirmed 28 Dec 2026",
+   "note": "No double-digit name on #8; her name must not be drawn on any confirmed double-digit player.",
+   "player_number": "8",
+   "to_confirm": false
+  },
+  {
+   "id": "game_a_single_digit_not_on_11",
+   "moment": "13:57",
+   "frames": [25106, 25108],
+   "checks": [
+    {
+     "id": "t944_no_single_digit",
+     "track_ids": [944],
+     "ref_frame": 25106,
+     "pitch": [1.3, 32.1],
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "11",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25106, 25108],
+     "reference_boxes": {
+      "25106": [284.5, 639.6, 318.1, 734.3],
+      "25107": [285.9, 639.8, 319.9, 735.0],
+      "25108": [287.4, 639.2, 321.7, 736.1]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_218",
+   "note": "#11 must not be drawn as any single-digit player. Specifically, 11 must never be drawn as 1.",
+   "player_number": "11"
+  },
+  {
+   "id": "game_a_single_digit_not_on_13",
+   "moment": "01:25",
+   "frames": [2563, 2567],
+   "checks": [
+    {
+     "id": "t1248_no_single_digit",
+     "track_ids": [1248],
+     "ref_frame": 2565,
+     "pitch": [29.4, 32.5],
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2563, 2567],
+     "reference_boxes": {
+      "2563": [944.7, 414.5, 1038.6, 616.9],
+      "2564": [924.9, 410.7, 1022.5, 615.9],
+      "2565": [901.6, 408.8, 1001.6, 616.3],
+      "2566": [869.6, 408.6, 976.4, 612.4],
+      "2567": [835.4, 409.9, 945.2, 610.2]
+     }
+    },
+    {
+     "id": "t1248_f2555_no_single_digit",
+     "track_ids": [1248],
+     "ref_frame": 2555,
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "13",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [2554, 2556],
+     "reference_boxes": {
+      "2554": [1100.9, 416.3, 1191.9, 627.6],
+      "2555": [1070.0, 413.0, 1161.8, 626.0],
+      "2556": [1045.7, 411.1, 1137.4, 621.9]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_016",
+   "note": "#13 must not be drawn as any single-digit player. Specifically, 13 must never be drawn as 1.",
+   "player_number": "13"
+  },
+  {
+   "id": "game_a_single_digit_not_on_14",
+   "moment": "15:11",
+   "frames": [27306, 27310],
+   "checks": [
+    {
+     "id": "t1008_no_single_digit",
+     "track_ids": [1008],
+     "ref_frame": 27308,
+     "pitch": [47.8, -1.4],
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [27306, 27310],
+     "reference_boxes": {
+      "27306": [406.5, 813.0, 502.1, 1041.0],
+      "27307": [391.2, 813.4, 495.4, 1057.1],
+      "27308": [374.9, 814.7, 484.1, 1066.8],
+      "27309": [363.7, 820.8, 474.7, 1067.3],
+      "27310": [338.5, 825.1, 460.7, 1063.7]
+     }
+    },
+    {
+     "id": "t908_f24542_no_single_digit",
+     "track_ids": [908],
+     "ref_frame": 24542,
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "14",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [24540, 24544],
+     "reference_boxes": {
+      "24540": [739.3, 819.4, 813.2, 996.1],
+      "24541": [759.5, 817.7, 829.3, 996.0],
+      "24542": [783.4, 817.5, 850.4, 994.6],
+      "24543": [810.7, 816.4, 873.9, 994.6],
+      "24544": [838.0, 817.0, 897.3, 994.5]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_231",
+   "note": "#14 must not be drawn as any single-digit player. Specifically, 14 must never be drawn as 4.",
+   "player_number": "14"
+  },
+  {
+   "id": "game_a_single_digit_not_on_20",
+   "moment": "02:42",
+   "frames": [4858, 4862],
+   "checks": [
+    {
+     "id": "t190_no_single_digit",
+     "track_ids": [190],
+     "ref_frame": 4860,
+     "pitch": [52.2, 38.3],
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "20",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [4858, 4862],
+     "reference_boxes": {
+      "4858": [751.3, 365.8, 806.1, 483.7],
+      "4859": [748.2, 370.0, 799.7, 484.8],
+      "4860": [745.1, 373.5, 792.9, 486.0],
+      "4861": [741.4, 376.1, 786.0, 486.8],
+      "4862": [737.8, 375.9, 778.2, 488.6]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_034",
+   "note": "#20 must not be drawn as any single-digit player. Specifically, 20 must never be drawn as 2.",
+   "player_number": "20"
+  },
+  {
+   "id": "game_a_single_digit_not_on_21",
+   "moment": "14:23",
+   "frames": [25885, 25889],
+   "checks": [
+    {
+     "id": "t959_no_single_digit",
+     "track_ids": [959],
+     "ref_frame": 25887,
+     "pitch": [54.1, 9.2],
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "21",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [25885, 25889],
+     "reference_boxes": {
+      "25885": [1443.4, 859.7, 1546.1, 1080.0],
+      "25886": [1424.2, 846.5, 1535.6, 1080.0],
+      "25887": [1411.0, 829.6, 1514.8, 1076.2],
+      "25888": [1400.9, 815.7, 1493.9, 1057.0],
+      "25889": [1390.6, 799.8, 1476.5, 1032.3]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_221",
+   "note": "#21 must not be drawn as any single-digit player. Specifically, 21 must never be drawn as 1.",
+   "player_number": "21"
+  },
+  {
+   "id": "game_a_single_digit_not_on_22",
+   "moment": "03:36",
+   "frames": [6496, 6500],
+   "checks": [
+    {
+     "id": "t283_no_single_digit",
+     "track_ids": [283],
+     "ref_frame": 6498,
+     "pitch": [101.2, 28.6],
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [6496, 6500],
+     "reference_boxes": {
+      "6496": [886.7, 405.7, 974.0, 663.5],
+      "6497": [887.3, 405.0, 976.6, 667.0],
+      "6498": [890.2, 413.3, 987.5, 668.5],
+      "6499": [898.7, 413.2, 993.6, 669.5],
+      "6500": [909.4, 429.0, 1000.0, 675.3]
+     }
+    },
+    {
+     "id": "t598_f15796_no_single_digit",
+     "track_ids": [598],
+     "ref_frame": 15796,
+     "forbid_numbers": ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+     "truth_number": "22",
+     "min_share": 1.0,
+     "side": "A",
+     "frames": [15794, 15798],
+     "reference_boxes": {
+      "15794": [651.4, 542.9, 698.2, 660.1],
+      "15795": [652.3, 542.5, 697.5, 659.9],
+      "15796": [653.5, 543.7, 696.9, 659.6],
+      "15797": [654.1, 543.8, 696.3, 659.6],
+      "15798": [653.4, 544.2, 695.2, 659.5]
+     }
+    }
+   ],
+   "source": "the owner label: ground_truth/eval_v6_0_segment_labels.json seg_065",
+   "note": "#22 must not be drawn as any single-digit player. Specifically, 22 must never be drawn as 2.",
+   "player_number": "22"
+  }
+ ],
+ "no_usable_moment": [
+  {
+   "number": "6",
+   "name": "#6",
+   "reason": "No usable moment in either game: not labelled as a team A player, and the inspected pipeline reads showed other players or opposition kits."
+  }
+ ]
+}

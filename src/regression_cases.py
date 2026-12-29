@@ -16,6 +16,8 @@ Check kinds:
   is not yet confirmed).
 - not_drawn_ok: for umpire, coach and other non-player checks, a frame where the box is not drawn
   (below the 0.30 cutoff or marked staff) counts as right, because it is not drawn as a team player.
+- reference_boxes: per-frame source boxes locate the player even if track ids change. Used with
+  expect_number, forbid_numbers or forbid_double_digit for single-digit and confusion cases.
 - max_gk_drawn (frame-level): at most this many GK boxes drawn in the frame, and with
   gk_near_goal_yd every drawn GK box must be within that many yards of a goal line.
 
@@ -34,6 +36,7 @@ import argparse
 import json
 import os
 import pickle
+import re
 import sys
 from collections import Counter
 
@@ -143,7 +146,63 @@ def score_frame_check(check, case, frames_idx, pitch=None):
                 gk_boxes_per_frame=dict(counts), gk_boxes_far_from_goal=far)
 
 
+def score_located_check(check, case, drawn, frames_idx):
+    """Score the player at saved per-frame boxes, independent of track renumbering.
+
+    Every frame must show the expected label for a positive check; one forbidden label fails a
+    negative check. A window with no drawn player at all is absent, never a silent pass."""
+    f0, f1 = check.get("frames") or case["frames"]
+    refs = check["reference_boxes"]
+    positive = "expect_number" in check
+    forbidden = {str(v) for v in check.get("forbid_numbers", [])}
+    n = ok = present = 0
+    seen = Counter()
+    teams = Counter()
+    for fi in range(f0, f1 + 1):
+        ref = refs.get(str(fi))
+        if ref is None:
+            raise ValueError(f"{case['id']}/{check['id']}: no reference box for frame {fi}")
+        candidates = [(iou(ref, t["bbox"]), t) for t in frames_idx.get(fi, {}).values() if is_drawn(t)]
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        boxes = [t for overlap, t in candidates if overlap >= 0.5]
+        if boxes:
+            present += 1
+        elif not positive:
+            continue
+        n += 1
+        labels = []
+        for b in boxes:
+            l = label_of(drawn.get((fi, b["track_id"]))) if b.get("team") == "A" else None
+            if l is not None:
+                m = re.match(r"^#?([0-9]+)(?:\s+.+)?$", l)
+                if m:
+                    l = m.group(1)
+            labels.append(l)
+            seen[l if l is not None else "unnamed"] += 1
+            teams[str(b.get("team"))] += 1
+        if positive:
+            good = bool(boxes) and all(l == str(check["expect_number"]) for l in labels)
+        else:
+            good = all(l not in forbidden and not (
+                check.get("forbid_double_digit") and l is not None and l.isdigit() and len(l) >= 2
+            ) for l in labels)
+        ok += bool(good)
+    share = ok / n if n else 0.0
+    if not present:
+        status = "absent"
+    elif share >= check.get("min_share", 1.0):
+        status = "pass"
+    elif ok:
+        status = "partial"
+    else:
+        status = "fail"
+    return dict(id=check["id"], status=status, frames_present=present, frames_scored=n, frames_ok=ok,
+                share=round(share, 3), drawn=dict(seen), teams=dict(teams))
+
+
 def score_check(check, case, drawn, frames_idx, pitch=None):
+    if "reference_boxes" in check:
+        return score_located_check(check, case, drawn, frames_idx)
     if "max_gk_drawn" in check:
         return score_frame_check(check, case, frames_idx, pitch)
     f0, f1 = check.get("frames") or case["frames"]
@@ -212,7 +271,10 @@ def score_cases(cases, drawn, frames_idx, pitch=None):
             status = "fail" if "fail" in statuses else "absent"
         else:
             status = "partial"
-        out.append(dict(id=case["id"], moment=case.get("moment"), status=status, checks=checks))
+        row = dict(id=case["id"], moment=case.get("moment"), status=status, checks=checks)
+        if case.get("to_confirm"):
+            row["to_confirm"] = True
+        out.append(row)
     return out
 
 
@@ -249,7 +311,7 @@ def load_drawn(path):
 
 
 def game_a_corrections(game_a_root, drawn_path, tracks_path=None):
-    """the owner's 18 game A corrections plus the 00:44-00:45 #21 handoff coverage case, read-only."""
+    """The owner's 18 game A corrections plus the 00:44-00:45 #21 handoff coverage case, read-only."""
     p = os.path.join(game_a_root, "v6_5", "score_names.py")
     if not os.path.isfile(p):
         p = os.path.join(HERE, "score_names.py")
@@ -332,7 +394,7 @@ def main(argv=None):
     ap.add_argument("--version", action="append", required=True, help="NAME=DRAWN.pkl:TRACKS.json")
     ap.add_argument("--baseline", default="v6.16d")
     ap.add_argument("--cases", default=None)
-    ap.add_argument("--game-b-root", "--root", dest="game_b_root", default=os.getcwd())
+    ap.add_argument("--game-b-root", "--root", default=os.getcwd(), help="analysis root for --cases and the new run folder")
     ap.add_argument("--game-a-root", default=None)
     ap.add_argument("--game-a", "--game-a-corrections", dest="game_a", action="append", default=[], help="NAME=GAME_A_DRAWN.pkl[:GAME_A_TRACKS.json] for the owner's 18 game A corrections (tracks default to v5)")
     ap.add_argument("--pitch-cache", default=None, help="optional pitch_cache.pkl for the pitch fallback")
@@ -342,9 +404,8 @@ def main(argv=None):
     if root not in sys.path:
         sys.path.insert(0, root)
     import safe_output as wg
-    wg.begin_run(root, "game_b_regression")
-
     cases = load_cases(a.cases)
+    wg.begin_run(root, "game_a_regression" if cases.get("game_id") == "game_a" else "game_b_regression")
     pitch = None
     if a.pitch_cache:
         with open(a.pitch_cache, "rb") as f:
@@ -369,13 +430,17 @@ def main(argv=None):
                 dpath, tpath = dpath.split(":", 1)
             game_a[name] = game_a_corrections(game_a_root, dpath, tpath)
     table = format_table(results, trades)
+    pending = [c["id"] for c in cases["cases"] if c.get("to_confirm") and c.get("status") != "superseded"]
+    if pending:
+        table += "\n" + "to confirm (reported only, not gating): " + ", ".join(pending)
     print(table)
     for name, m in game_a.items():
         print(f"game A {name}: corrections {m['corrections_passed']}/{m['corrections_n']} failed {m['corrections_failed'] or '-'}; pass in scoring but expected name not drawn: {m['passes_scoring_but_expected_name_not_drawn'] or '-'}; #21 handoff f1366-1555 {m['p21_handoff_status']} ({m['p21_handoff_named']}/{m['p21_handoff_frames']})")
-    wg.dump_json(cases, wg.out_path("game_b_regression_cases.json"))
+    prefix = "game_a_regression" if cases.get("game_id") == "game_a" else "game_b_regression"
+    wg.dump_json(cases, wg.out_path(prefix + "_cases.json"))
     wg.dump_json(dict(inputs=inputs, results=results, trade_off=trades, game_a=game_a, table=table),
-                 wg.out_path("game_b_regression_results.json"))
-    with wg.guarded_open(wg.out_path("game_b_regression_table.txt"), "w") as f:
+                 wg.out_path(prefix + "_results.json"))
+    with wg.guarded_open(wg.out_path(prefix + "_table.txt"), "w") as f:
         f.write(table + "\n")
     print("run folder", wg.run_dir())
 

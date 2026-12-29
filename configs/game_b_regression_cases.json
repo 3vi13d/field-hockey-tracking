@@ -1,0 +1,609 @@
+{
+ "schema_version": 1,
+ "game": "game B Q2",
+ "about": "Permanent game B Q2 regression cases from the moments the owner flagged on 28 Dec 2026. They sit next to the owner's 18 game A corrections in ground_truth/identity_gt.json and are scored by src/regression_cases.py on the final drawn output: the drawn pickle after every gate (including the v6.16d kit gate), the team on the version's baked tracks, and the renderer's 0.30 draw-confidence cutoff. Each check names the frame range, the player by track ids and pitch position, and the expected drawn number and team. Name checks include duplicate boxes on the same player, and an unnamed duplicate box counts as a fail. Add new cases with new ids; never delete or edit a case, mark it superseded instead.",
+ "fps": 29.97,
+ "cases": [
+  {
+   "id": "game_b_0003_t5_p3_3",
+   "moment": "00:03",
+   "frames": [
+    75,
+    105
+   ],
+   "checks": [
+    {
+     "id": "t5",
+     "track_ids": [
+      5
+     ],
+     "ref_frame": 90,
+     "pitch": [
+      40.9,
+      22.9
+     ],
+     "expect_number": "3",
+     "expect_name": "#3",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A"
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Track 5 at 00:03 is #3, unnamed from v6.1k through v6.16d."
+  },
+  {
+   "id": "game_b_0003_t6_p4_4",
+   "moment": "00:03",
+   "frames": [
+    75,
+    105
+   ],
+   "checks": [
+    {
+     "id": "t6",
+     "track_ids": [
+      6
+     ],
+     "ref_frame": 90,
+     "pitch": [
+      41.8,
+      26.9
+     ],
+     "expect_number": "4",
+     "expect_name": "#4",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A"
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Track 6 at 00:03 is #4, unnamed from v6.1k through v6.16d."
+  },
+  {
+   "id": "game_b_0020_p13_p14_swap",
+   "moment": "00:20-00:25",
+   "frames": [
+    648,
+    750
+   ],
+   "checks": [
+    {
+     "id": "p14_box_not_p13",
+     "track_ids": [
+      1
+     ],
+     "ref_frame": 700,
+     "pitch": [
+      54.8,
+      3
+     ],
+     "forbid_number": "13",
+     "expect_team": "A",
+     "min_share": 0.9
+    },
+    {
+     "id": "real_p13_named",
+     "track_ids": [
+      9
+     ],
+     "ref_frame": 700,
+     "pitch": [
+      56.3,
+      10.4
+     ],
+     "expect_number": "13",
+     "expect_name": "#13",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A"
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Track 1 jumps from #13 to #14 at frame 647. After that #14's box (track 1) must not say #13, and the real #13 (track 9) must be #13."
+  },
+  {
+   "id": "game_b_0027_t725_game_b_not_tam",
+   "moment": "00:27",
+   "frames": [
+    800,
+    823
+   ],
+   "checks": [
+    {
+     "id": "t725",
+     "track_ids": [
+      725
+     ],
+     "ref_frame": 810,
+     "pitch": [
+      77.7,
+      18.7
+     ],
+     "expect_team": "B",
+     "min_share": 0.9
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Track 725, top right, is a game B player drawn as team A team A."
+  },
+  {
+   "id": "game_b_0027_t756_game_b_not_tam",
+   "moment": "00:27",
+   "frames": [
+    800,
+    830
+   ],
+   "checks": [
+    {
+     "id": "t756",
+     "track_ids": [
+      756
+     ],
+     "ref_frame": 810,
+     "pitch": [
+      74.7,
+      15.2
+     ],
+     "expect_team": "B",
+     "min_share": 0.9
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Track 756, top right, is a game B player (white shirt, pink socks) drawn as team A team A."
+  },
+  {
+   "id": "game_b_0044_p2_carry_over",
+   "moment": "00:44-00:47",
+   "frames": [
+    1319,
+    1409
+   ],
+   "checks": [
+    {
+     "id": "named_before_pan",
+     "track_ids": [
+      793,
+      43
+     ],
+     "ref_frame": 1319,
+     "pitch": [
+      68.4,
+      1.1
+     ],
+     "expect_number": "2",
+     "expect_name": "#2",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "frames": [
+      1315,
+      1325
+     ],
+     "include_duplicates": true,
+     "side": "A"
+    },
+    {
+     "id": "named_after_pan",
+     "track_ids": [
+      44,
+      793
+     ],
+     "ref_frame": 1409,
+     "pitch": [
+      71.6,
+      0.2
+     ],
+     "expect_number": "2",
+     "expect_name": "#2",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "frames": [
+      1376,
+      1409
+     ],
+     "include_duplicates": true,
+     "side": "A"
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "#2 is named at 00:44 (track 793, with duplicate box 43). After the camera pan the same player is track 44 (a duplicate of 793 while both are drawn) and unnamed. She should stay #2 on every box drawn on her."
+  },
+  {
+   "id": "game_b_0050_p14_carry_over",
+   "moment": "00:50",
+   "frames": [
+    1484,
+    1545
+   ],
+   "checks": [
+    {
+     "id": "p14_named_on_every_box",
+     "track_ids": [
+      48,
+      803
+     ],
+     "ref_frame": 1523,
+     "pitch": [
+      67.3,
+      0.3
+     ],
+     "expect_number": "14",
+     "expect_name": "#14",
+     "expect_team": "A",
+     "min_share": 0.9,
+     "include_duplicates": true,
+     "side": "A"
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "#14 is drawn as track 48 plus a duplicate box, track 803. When only track 803 is drawn she shows as '#803 A', unnamed, then '#14' again. Every box drawn on her should say #14."
+  },
+  {
+   "id": "game_b_0050_t813_game_b_not_tam",
+   "moment": "00:50",
+   "frames": [
+    1506,
+    1514
+   ],
+   "checks": [
+    {
+     "id": "t813",
+     "track_ids": [
+      813
+     ],
+     "ref_frame": 1509,
+     "pitch": [
+      73.4,
+      2.5
+     ],
+     "expect_team": "B",
+     "min_share": 0.9
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Track 813 A, next to 44 A, is a game B player (white shirt, pink socks) drawn in a blue team A box."
+  },
+  {
+   "id": "game_b_0050_t27_umpire_not_player",
+   "moment": "00:50",
+   "frames": [
+    1524,
+    1560
+   ],
+   "checks": [
+    {
+     "id": "t27",
+     "track_ids": [
+      27
+     ],
+     "ref_frame": 1536,
+     "pitch": [
+      79,
+      0.4
+     ],
+     "expect_team": "umpire",
+     "forbid_teams": [
+      "A",
+      "B"
+     ],
+     "min_share": 0.9,
+     "not_drawn_ok": true
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "'27 B' is the umpire (red shirt, black shorts) drawn as a game B player. Expected: not drawn as a team player (umpire/official). Track 27 is first drawn at frame 1524, just after the 1484-1515 window."
+  },
+  {
+   "id": "game_b_0141_visible_numbers_named",
+   "moment": "01:41-01:44",
+   "frames": [
+    3027,
+    3117
+   ],
+   "checks": [
+    {
+     "id": "t91",
+     "track_ids": [
+      91
+     ],
+     "ref_frame": 3045,
+     "pitch": [
+      51.6,
+      35.5
+     ],
+     "expect_number": "13",
+     "expect_name": "#13",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A",
+     "frames": [
+      3027,
+      3064
+     ],
+     "note": "Track 91 ends at frame 3064. Later frames are not scored by pitch, because the nearest box there is #20 (tracks 927 and 93), a different player."
+    },
+    {
+     "id": "t878",
+     "track_ids": [
+      878
+     ],
+     "ref_frame": 3045,
+     "pitch": [
+      54.8,
+      45.8
+     ],
+     "expect_number": "20",
+     "expect_name": "#20",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A"
+    },
+    {
+     "id": "t892",
+     "track_ids": [
+      892
+     ],
+     "ref_frame": 3045,
+     "pitch": [
+      58.3,
+      41.6
+     ],
+     "expect_number": "4",
+     "expect_name": "#4",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A"
+    },
+    {
+     "id": "t84",
+     "track_ids": [
+      84
+     ],
+     "ref_frame": 3105,
+     "pitch": [
+      44.7,
+      43.9
+     ],
+     "expect_named_one_of": [
+      "4",
+      "13",
+      "20"
+     ],
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A"
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "team A tracks 91 A, 878 A, 892 A and 84 A are mostly unnamed although their numbers (the owner sees 4, 20 and 13) are very obvious. #20 is named on one box (track 93) at 01:44. Expected: each named with the correct player whenever the number is visible. Visual check of the source frames: 91 shows 13, 878 shows 20, 892 shows 4; 84's number was not legible in the frames checked, so 84 passes only if named 4, 20 or 13 (To confirm with the owner)."
+  },
+  {
+   "id": "game_b_0147_t106_umpire_not_player",
+   "moment": "01:47",
+   "frames": [
+    3196,
+    3220
+   ],
+   "checks": [
+    {
+     "id": "t106",
+     "track_ids": [
+      106
+     ],
+     "ref_frame": 3207,
+     "pitch": [
+      34.1,
+      45.7
+     ],
+     "expect_team": "umpire",
+     "forbid_teams": [
+      "A",
+      "B",
+      "gk"
+     ],
+     "min_share": 0.9,
+     "not_drawn_ok": true
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "'106 B', top left, is the umpire (red shirt, black shorts) drawn as game B. Expected: official, not a team player."
+  },
+  {
+   "id": "game_b_0147_t933_p13_13",
+   "moment": "01:47",
+   "frames": [
+    3195,
+    3220
+   ],
+   "checks": [
+    {
+     "id": "t933",
+     "track_ids": [
+      933
+     ],
+     "ref_frame": 3207,
+     "pitch": [
+      48.3,
+      36.8
+     ],
+     "expect_number": "13",
+     "expect_name": "#13",
+     "expect_team": "A",
+     "min_share": 0.8,
+     "include_duplicates": true,
+     "side": "A"
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Track 933 A is obviously #13 but she is unnamed. Expected: #13."
+  },
+  {
+   "id": "game_b_0435_gk_tag_wrong_player",
+   "moment": "04:35",
+   "frames": [
+    8212,
+    8258
+   ],
+   "checks": [
+    {
+     "id": "t301_not_gk",
+     "track_ids": [
+      301
+     ],
+     "ref_frame": 8242,
+     "pitch": [
+      16.3,
+      14.7
+     ],
+     "forbid_teams": [
+      "gk"
+     ],
+     "min_share": 0.9
+    },
+    {
+     "id": "t295_is_gk",
+     "track_ids": [
+      295
+     ],
+     "ref_frame": 8242,
+     "pitch": [
+      3.1,
+      26.9
+     ],
+     "expect_team": "gk",
+     "min_share": 0.9
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "'GK #301' is a field player in shadow, well outside the circle, while the real keeper, track '295 B', is right by the left goal. Expected: no GK tag on 301; 295 tagged GK (game B's keeper)."
+  },
+  {
+   "id": "game_b_0435_t292_umpire_not_player",
+   "moment": "04:35",
+   "frames": [
+    8212,
+    8258
+   ],
+   "checks": [
+    {
+     "id": "t292",
+     "track_ids": [
+      292
+     ],
+     "ref_frame": 8242,
+     "pitch": [
+      13.7,
+      32.8
+     ],
+     "expect_team": "umpire",
+     "forbid_teams": [
+      "A",
+      "B",
+      "gk"
+     ],
+     "min_share": 0.9,
+     "not_drawn_ok": true
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "'292 B', top right, is the umpire but is drawn as game B. Expected: official, not a team player."
+  },
+  {
+   "id": "game_b_0506_two_gk_same_end",
+   "moment": "05:06",
+   "frames": [
+    9196,
+    9256
+   ],
+   "checks": [
+    {
+     "id": "at_most_one_gk",
+     "max_gk_drawn": 1,
+     "gk_near_goal_yd": 25,
+     "min_share": 0.9
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "Two GK tags, #328 and #333, in the same shot at the same end (left goal), which is impossible. Expected: at most one GK per team, and only near that team's own goal. Frame-level check on the drawn boxes. 333 is first drawn as GK at frame 9196."
+  },
+  {
+   "id": "game_b_0506_t315_coach_not_player",
+   "moment": "05:06",
+   "frames": [
+    9154,
+    9256
+   ],
+   "checks": [
+    {
+     "id": "t315",
+     "track_ids": [
+      315
+     ],
+     "ref_frame": 9214,
+     "pitch": [
+      34.3,
+      6.6
+     ],
+     "expect_role": "coach / non-player",
+     "forbid_teams": [
+      "A",
+      "B",
+      "gk"
+     ],
+     "not_drawn_ok": true,
+     "min_share": 0.9
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "'315 B' at the bottom is a coach, off the pitch on the sideline, shorts blue-ish, boxed as a game B player. Expected: coach / non-player, not drawn as a team player."
+  },
+  {
+   "id": "game_b_0510_gk_tag_on_328",
+   "moment": "05:10",
+   "frames": [
+    9275,
+    9305
+   ],
+   "checks": [
+    {
+     "id": "t328_not_gk",
+     "track_ids": [
+      328
+     ],
+     "ref_frame": 9290,
+     "pitch": [
+      14.4,
+      17.9
+     ],
+     "forbid_teams": [
+      "gk"
+     ],
+     "min_share": 0.9
+    },
+    {
+     "id": "real_game_b_keeper_is_gk",
+     "track_ids": [
+      331,
+      1122
+     ],
+     "ref_frame": 9290,
+     "pitch": [
+      2.0,
+      28.6
+     ],
+     "expect_team": "gk",
+     "min_share": 0.9
+    }
+   ],
+   "source": "the owner 28 Dec 2026",
+   "note": "'GK #328' is a game B player in outfield kit, well outside the circle. Expected: no GK tag on 328, and the real game B keeper near the left goal (around 331 B / 1122 B) tagged GK. At frame 9290 the keeper by the goal is track 331 (1122 ends at frame 8791)."
+  }
+ ]
+}

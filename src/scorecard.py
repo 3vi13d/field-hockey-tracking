@@ -62,6 +62,11 @@ def append_scorecard(path, row, backup=True):
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
+    backup = True  # scorecards are append-only: always back up before writing
+    before = None
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            before = f.read()
     backup_path = backup_scorecard(path) if backup else None
     new_file = not os.path.exists(path)
     with open(path, "a", newline="") as f:
@@ -69,6 +74,12 @@ def append_scorecard(path, row, backup=True):
         if new_file:
             writer.writeheader()
         writer.writerow({c: row[c] for c in COLUMNS})
+    if before is not None:
+        with open(path, "rb") as f:
+            after = f.read()
+        if not after.startswith(before):
+            shutil.copy2(backup_path, path)
+            raise RuntimeError("scorecard append changed earlier rows; restored from " + backup_path)
     return dict(path=path, backup=backup_path, row=row)
 
 

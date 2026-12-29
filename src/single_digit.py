@@ -17,6 +17,8 @@ python src/single_digit.py --pieces pieces.json --tracks tracks.json --reads rea
 from __future__ import annotations
 
 import argparse
+
+import safe_output
 import json
 from collections import Counter, defaultdict
 
@@ -283,7 +285,10 @@ def main():
     ap.add_argument("--roster", default=None)
     ap.add_argument("--cache", default=None, help="optional signal cache JSON to read or write")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--overwrite", action="store_true",
+                    help="allow replacing an existing --out file; the old file is backed up first")
     a = ap.parse_args()
+    safe_output.check_write(a.out, a.overwrite)
     pieces_doc = json.load(open(a.pieces))
     tracks = json.load(open(a.tracks))
     reads = parse_reads(json.load(open(a.reads)))
@@ -304,14 +309,15 @@ def main():
     split_result = dict(pieces=pieces, names=names, drawn=drawn, split_log=pieces_doc.get("split_log") or [])
     result = confirm_single_digits(split_result, tracks, reads, kit=kit, roster=roster, cache=cache)
     if a.cache:
-        json.dump(result["signal_cache"], open(a.cache, "w"))
+        safe_output.check_write(a.cache, a.overwrite)
+        json.dump(result["signal_cache"], safe_output.guarded_open(a.cache, "w", a.overwrite))
     payload = dict(
         drawn={f"{fi}:{tid}": [label_of(v), v[1] if isinstance(v, tuple) else None]
                for (fi, tid), v in result["drawn"].items()},
         named=result["single_digit_named"],
         rejected=result["single_digit_rejected"],
     )
-    json.dump(payload, open(a.out, "w"), indent=1)
+    json.dump(payload, safe_output.guarded_open(a.out, "w", a.overwrite), indent=1)
     print(json.dumps(dict(named=len(result["single_digit_named"]), rejected=len(result["single_digit_rejected"]))))
 
 

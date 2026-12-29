@@ -16,6 +16,8 @@ python src/split_tracks.py --tracks tracks.json --reads reads.json --kit kit.jso
 from __future__ import annotations
 
 import argparse
+
+import safe_output
 import json
 from collections import Counter, defaultdict
 
@@ -431,7 +433,10 @@ def main():
     ap.add_argument("--roster", default=None)
     ap.add_argument("--team", default="A")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--overwrite", action="store_true",
+                    help="allow replacing an existing --out file; the old file is backed up first")
     a = ap.parse_args()
+    safe_output.check_write(a.out, a.overwrite)
     tracks = json.load(open(a.tracks))
     reads = json.load(open(a.reads))
     kit = json.load(open(a.kit)) if a.kit else {}
@@ -445,7 +450,7 @@ def main():
         reasons=result["reasons"],
         dups_after=result["dups_after"],
     )
-    json.dump(payload, open(a.out, "w"), indent=1)
+    json.dump(payload, safe_output.guarded_open(a.out, "w", a.overwrite), indent=1)
     print(json.dumps(dict(pieces=len(result["pieces"]), named=sum(1 for v in result["names"].values() if v),
                           drawn=len(result["drawn"]), reasons=result["reasons"])))
 

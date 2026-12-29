@@ -17,6 +17,8 @@ python src/carry_over.py --state identity.json --out identity_carried.json
 from __future__ import annotations
 
 import argparse
+
+import safe_output
 import json
 import math
 from collections import Counter, defaultdict
@@ -371,7 +373,10 @@ def main():
     ap.add_argument("--pieces", required=True)
     ap.add_argument("--roster", default=None)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--overwrite", action="store_true",
+                    help="allow replacing an existing --out file; the old file is backed up first")
     a = ap.parse_args()
+    safe_output.check_write(a.out, a.overwrite)
     from split_tracks import parse_reads
     tracks = json.load(open(a.tracks))
     reads = parse_reads(json.load(open(a.reads)))
@@ -389,7 +394,7 @@ def main():
                for (fi, tid), v in result["drawn"].items()},
         applied=result["carry_applied"],
     )
-    json.dump(payload, open(a.out, "w"), indent=1)
+    json.dump(payload, safe_output.guarded_open(a.out, "w", a.overwrite), indent=1)
     print(json.dumps(dict(applied=len(result["carry_applied"]))))
 
 

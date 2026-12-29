@@ -9,7 +9,7 @@ from collections import defaultdict
 SHARED = {}
 
 
-def build_team_lookup(D, rows, model, config, relevant=None):
+def build_team_lookup(D, rows, model, config, relevant=None, overlap=None):
     import numpy as np
     from team_gate import nanmed, _labels_for
 
@@ -50,6 +50,15 @@ def build_team_lookup(D, rows, model, config, relevant=None):
         pieces[p]["frame_kit"].append([frames[j], frame_shirt[j], frame_sock[j], colours[j]])
     for entry in pieces.values():
         entry["frame_kit"].sort(key=lambda o: o[0])
+    if overlap is not None:
+        named = {int(p) for p in owner}
+        hits = defaultdict(list)
+        for fi, tid in np.asarray(overlap).reshape(-1, 2).tolist():
+            p = piece_of.get((tid, fi))
+            if p in named:
+                hits[p].append(fi)
+        for p in named:
+            pieces[str(p)]["overlap"] = sorted(hits[p])
     return pieces
 
 
@@ -79,10 +88,12 @@ def main():
     resolve = lambda p: p if os.path.isabs(p) else os.path.join(root, p)
     with open(resolve(config["cluster_model"])) as f:
         model = json.load(f)
-    rows = np.load(resolve(config["bands"]))["rows"]
+    with np.load(resolve(config["bands"])) as z:
+        rows = z["rows"]
+        overlap = z["overlap"] if "overlap" in z.files else None
     with open(resolve("v6_1k/work/v6_1k_drawn.pkl"), "rb") as f:
         D = pickle.load(f)
-    pieces = build_team_lookup(D, rows, model, config)
+    pieces = build_team_lookup(D, rows, model, config, overlap=overlap)
     lookup = dict(source=dict(bands=resolve(config["bands"]), model=resolve(config["cluster_model"])),
                   pieces=pieces, appearance_model=model)
     wg.dump_pickle(lookup, os.path.join(run, "team_lookup.pkl"), protocol=pickle.HIGHEST_PROTOCOL)

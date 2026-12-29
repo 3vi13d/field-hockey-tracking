@@ -1,0 +1,57 @@
+"""Run the rules layer and the umpire kit in one process, handing tracks and drawn names over in memory.
+
+Usage: rules_umpire.py RULES_ARGS --umpire UMPIRE_ARGS
+The umpire output goes to the umpire subfolder and is the same as running rules_layer.py and then
+umpire_kit.py. The rules subfolder keeps the rules lookup and report. The umpire samples are decoded
+while the rules layer runs.
+"""
+import gc
+import json
+import os
+import pickle
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rules_layer as rl
+import umpire_kit as uk
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    cut = argv.index('--umpire')
+    ra = rl.parse(argv[:cut])
+    root = os.path.abspath(ra.root)
+    sys.path.insert(0, root)
+    import safe_output as wg
+    ua = uk.parse(['--tracks', ra.tracks, '--drawn', ra.drawn, *argv[cut + 1:]])
+    gc_on = gc.isenabled()
+    gc.disable()
+    try:
+        T = json.load(open(ra.tracks))
+        D = pickle.load(open(ra.drawn, 'rb'))
+        with ThreadPoolExecutor(1) as pool:
+            # The rules layer rarely moves the existing umpire boxes, so decode them ahead of time.
+            req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(uk.group_tracks(T)).items()}
+            early = (req, pool.submit(uk.read_frames, ua.video, req)) if req else None
+            D2, T2, lookup, rep = rl.compute(ra, T, D)
+            D3, T3, urep = uk.compute(ua, T2, D2, early)
+        run = wg.new_run_dir(root, 'rules_umpire')
+        wg.set_run_dir(run)
+        rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
+        os.mkdir(rdir)
+        os.mkdir(udir)
+        wg.dump_pickle(lookup, os.path.join(rdir, f'{ra.name}_lookup.pkl'))
+        wg.dump_json(rep, os.path.join(rdir, 'rules_report.json'), indent=1)
+        with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
+            f.write(json.dumps(T3))
+        wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
+        wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
+    finally:
+        if gc_on:
+            gc.enable()
+    print(run)
+
+
+if __name__ == '__main__':
+    main()

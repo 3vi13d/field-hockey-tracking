@@ -7,6 +7,7 @@ import gc
 import json
 import os
 import pickle
+import re
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -205,7 +206,7 @@ class Umpires:
                     continue
                 votes = Counter()
                 for f,t in players:
-                    lab = data.adaptive.get((f,bbox_key(t['bbox'])))
+                    lab = data.adaptive.get((f,_key(t['bbox'])))
                     if lab is not None:
                         votes[lab] += 1
                 if protected_goalkeeper(data,groups[tid],votes):
@@ -728,6 +729,10 @@ def apply_umpires(data, umpires, T, D, n_switch=3, groups=None):
     return out, T, report
 
 
+def _key(bb):
+    return (round(float(bb[0]), 1), round(float(bb[1]), 1), round(float(bb[2]), 1), round(float(bb[3]), 1)) if len(bb) == 4 else bbox_key(bb)
+
+
 class Adaptive:
     """Raw team label of a box, keyed by (frame, bbox_key) and built only for frames that are asked about."""
     def __init__(self, root):
@@ -735,22 +740,48 @@ class Adaptive:
         self.frames = None
         self.done = {}
 
+    def _index(self):
+        path = os.path.join(self.root, '_pipeline/tracks_pitch_filtered.json')
+        with open(path) as f:
+            text = f.read()
+        with open(os.path.join(self.root, '_pipeline/teams_raw_v2.json')) as f:
+            self.teams = json.load(f)['teams']
+        self.frames = defaultdict(list)
+        start = text.find('"frames": [')
+        marks = [(m.start(), int(m.group(1))) for m in re.finditer(r'\{"win_frame": (\d+), "tracks": \[', text)]
+        if start >= 0 and marks and marks[0][0] == start + 11 and len(marks) == len(self.teams) \
+                and all(text[o - 2:o] == ', ' for o, _ in marks[1:]) \
+                and text[json.JSONDecoder().raw_decode(text, marks[-1][0])[1]] == ']':
+            # Decode only the frames that are asked about.
+            self.text, self.dec = text, json.JSONDecoder()
+            for i, (o, k) in enumerate(marks):
+                self.frames[k].append((i, o))
+            return
+        self.text = None
+        for i, f in enumerate(json.loads(text)['frames']):
+            self.frames[f.get('win_frame', i)].append((i, f['tracks']))
+
     def get(self, key, default=None):
         if self.frames is None:
-            raw = json.load(open(os.path.join(self.root, '_pipeline/tracks_pitch_filtered.json')))['frames']
-            self.teams = json.load(open(os.path.join(self.root, '_pipeline/teams_raw_v2.json')))['teams']
-            self.frames = defaultdict(list)
-            for i, f in enumerate(raw):
-                self.frames[f.get('win_frame', i)].append((i, f['tracks']))
+            self._index()
         k, bb = key
         m = self.done.get(k)
         if m is None:
             m = {}
             for i, tracks in self.frames.get(k, ()):
+                if self.text is not None:
+                    tracks = self.dec.raw_decode(self.text, tracks)[0]['tracks']
+                teams = self.teams[i]
                 for j, t in enumerate(tracks):
-                    m[bbox_key(t['bbox'])] = self.teams[i][j]
+                    b = t['bbox']
+                    x = round(float(b[0]), 1)
+                    m.setdefault(x, []).append((b, teams[j]))
             self.done[k] = m
-        return m.get(bb, default)
+        # The last matching box wins, as in a dict built in order.
+        for b, lab in reversed(m.get(bb[0], ())):
+            if _key(b) == bb:
+                return lab
+        return default
 
 
 def load_data(root, bands, model, clean_bands=None):
@@ -776,14 +807,49 @@ def load_data(root, bands, model, clean_bands=None):
                            adaptive=Adaptive(root), clean=C[:, 4:7].astype(float), clean_guess=C[:, 3].astype(bool))
 
 
-def main(argv=None):
+def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('root')
     for k in ('tracks', 'drawn', 'bands', 'model', 'video'):
         ap.add_argument('--' + k, required=True)
     ap.add_argument('--game-config', help='per-game config with kit_switch_frames')
     ap.add_argument('--name', default='umpire')
-    a = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def compute(a, T, D, early=None):
+    """Run the umpire kit on loaded tracks and drawn names.
+
+    early is an optional (requests, future) for samples decoded ahead of time; it is used only when
+    the requests are exactly the ones this input needs."""
+    root = os.path.abspath(a.root)
+    groups = group_tracks(T)
+    requests = existing_requests(groups)
+    with ThreadPoolExecutor(1) as pool:
+        pending = None
+        if requests:
+            pending = early[1] if early is not None and early[0] == requests else pool.submit(read_frames, a.video, requests)
+        if D is None:
+            D = pickle.load(open(a.drawn, 'rb'))
+        cfg = json.load(open(a.game_config)) if a.game_config else {}
+        data = load_data(root, a.bands, a.model, cfg.get('bands'))
+        # Learn from the same boxes that may be labelled.
+        hidden = [t for boxes in groups.values() for _, t in boxes if t.get('staff') and t.get('rules_reason') == NO_KIT]
+        for t in hidden:
+            t['staff'] = False
+        umpires = Umpires(data, T, a.video, {}, groups, pending)
+        for t in hidden:
+            t['staff'] = True
+    n_switch = 3
+    if a.game_config:
+        n_switch = cfg.get('kit_switch_frames')
+        if isinstance(n_switch, bool) or not isinstance(n_switch, int) or n_switch < 1:
+            raise ValueError('kit_switch_frames must be a positive integer in the game config')
+    return apply_umpires(data, umpires, T, D, n_switch, groups)
+
+
+def main(argv=None):
+    a = parse(argv)
     root = os.path.abspath(a.root)
     sys.path.insert(0, root)
     import safe_output as wg
@@ -791,26 +857,7 @@ def main(argv=None):
     gc.disable()
     try:
         T = json.load(open(a.tracks))
-        groups = group_tracks(T)
-        requests = existing_requests(groups)
-        with ThreadPoolExecutor(1) as pool:
-            pending = pool.submit(read_frames, a.video, requests) if requests else None
-            D = pickle.load(open(a.drawn, 'rb'))
-            cfg = json.load(open(a.game_config)) if a.game_config else {}
-            data = load_data(root, a.bands, a.model, cfg.get('bands'))
-            # Learn from the same boxes that may be labelled.
-            hidden = [t for boxes in groups.values() for _, t in boxes if t.get('staff') and t.get('rules_reason') == NO_KIT]
-            for t in hidden:
-                t['staff'] = False
-            umpires = Umpires(data, T, a.video, {}, groups, pending)
-            for t in hidden:
-                t['staff'] = True
-        n_switch = 3
-        if a.game_config:
-            n_switch = cfg.get('kit_switch_frames')
-            if isinstance(n_switch, bool) or not isinstance(n_switch, int) or n_switch < 1:
-                raise ValueError('kit_switch_frames must be a positive integer in the game config')
-        D2, T2, rep = apply_umpires(data, umpires, T, D, n_switch, groups)
+        D2, T2, rep = compute(a, T, None)
         run = wg.new_run_dir(root, 'umpire_kit')
         wg.set_run_dir(run)
         with wg.guarded_open(wg.out_path(f'tracks_local_{a.name}.json'), 'w') as f:

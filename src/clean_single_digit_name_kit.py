@@ -14,6 +14,23 @@ from single_digit import label_of
 CONF_MIN = 0.634
 BLUE_MIN = 0.062
 N_OTHER_MAX = 10
+WHITE_FRAC_MAX = 0.045  # previous rule; identifies pieces admitted only by the kit check
+SUBPIECE_GAP = 4  # same continuity boundary as kit_piece_scope.subdivide
+
+
+def unsupported_frames(piece, digit, reads):
+    """Frames in continuous subpieces where this digit was never read."""
+    parts = []
+    for fi in sorted(piece['frames']):
+        if not parts or fi - parts[-1][-1] > SUBPIECE_GAP:
+            parts.append([])
+        parts[-1].append(fi)
+    supported = {r['frame'] for r in reads if str(r['digit']) == str(digit)}
+    blocked = set()
+    for part in parts:
+        if supported.isdisjoint(part):
+            blocked.update(part)
+    return blocked
 
 def clean(sig):
     reasons = []
@@ -58,6 +75,10 @@ def _run():
             raise ValueError('team lookup does not match piece ' + str(piece_i))
         enriched[key] = dict(sig, shirt_team=team.get('shirt'), sock_team=team.get('sock'))
     cache = enriched
+    reads_by_piece = defaultdict(list)
+    with open(wg.in_path('v6_6/work/digit_geometry.json')) as f:
+        for r in json.load(f):
+            reads_by_piece[r['piece']].append(r)
     t0 = time.perf_counter()
     drawn = dict(D['drawn'])
     by_frame = defaultdict(set)
@@ -79,9 +100,16 @@ def _run():
         nset = 0
         skipped_edge = 0
         skipped_clash = 0
+        skipped_local = 0
+        blocked = set()
+        if sig['frac_white'] is not None and sig['frac_white'] > WHITE_FRAC_MAX:
+            blocked = unsupported_frames(piece, digit, reads_by_piece[piece_i])
         for fi, is_tam, is_clipped in sig['frames']:
             keyf = (fi, piece['tid'])
             if keyf in drawn:
+                continue
+            if fi in blocked:
+                skipped_local += 1
                 continue
             if not is_tam:
                 continue
@@ -94,7 +122,7 @@ def _run():
             drawn[keyf] = (digit, 'single_digit_clean')
             by_frame[fi].add(digit)
             nset += 1
-        named.append({'piece': piece_i, 'tid': piece['tid'], 'digit': digit, 'frames_named': nset, 'skipped_edge': skipped_edge, 'skipped_clash': skipped_clash, 'start': piece['start'], 'end': piece['end']})
+        named.append({'piece': piece_i, 'tid': piece['tid'], 'digit': digit, 'frames_named': nset, 'skipped_edge': skipped_edge, 'skipped_clash': skipped_clash, 'skipped_local': skipped_local, 'unsupported_frames': sorted(blocked), 'start': piece['start'], 'end': piece['end']})
     elapsed = time.perf_counter() - t0
     payload = dict(D)
     payload['drawn'] = drawn

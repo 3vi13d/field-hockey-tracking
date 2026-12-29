@@ -19,6 +19,7 @@ import argparse
 
 import safe_output
 import json
+import math
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -67,16 +68,23 @@ def jump_cuts(frames, feet_xy, heights, scene, fps=FPS):
         right = [f for f in frames[i:i + JUMP_WINDOW] if f - b <= 15]
         if len(left) < 3 or len(right) < 3:
             continue
-        ml = np.array([_median_small([feet_xy[f][0] for f in left]), _median_small([feet_xy[f][1] for f in left])])
-        mr = np.array([_median_small([feet_xy[f][0] for f in right]), _median_small([feet_xy[f][1] for f in right])])
+        mlx = _median_small([feet_xy[f][0] for f in left])
+        mly = _median_small([feet_xy[f][1] for f in left])
+        mrx = _median_small([feet_xy[f][0] for f in right])
+        mry = _median_small([feet_xy[f][1] for f in right])
         h = _median_small([heights[f] for f in left + right])
         if h < 8:
             continue
-        shift = np.zeros(2)
+        sx = 0.0
+        sy = 0.0
         for f in range(a + 1, b + 1):
-            if f in scene:
-                shift = shift + scene[f]
-        dm = float(np.linalg.norm((mr - ml) - shift)) / h * HEIGHT_M
+            step = scene.get(f)
+            if step is not None:
+                sx = sx + step[0]
+                sy = sy + step[1]
+        dx = (mrx - mlx) - sx
+        dy = (mry - mly) - sy
+        dm = math.sqrt(dx * dx + dy * dy) / h * HEIGHT_M
         allow = JUMP_SPEED * ((b - a) / fps) + JUMP_MARGIN_M
         if dm > allow:
             raw.append((dm - allow, b, dm, a))
@@ -199,7 +207,8 @@ def estimate_scene_motion(tracks_by_id, min_boxes=4):
             xa, ya = mp[a]
             xb, yb = mp[b]
             steps[b].append((xb - xa, yb - ya))
-    return {b: np.median(np.array(v), axis=0) for b, v in steps.items() if len(v) >= min_boxes}
+    return {b: np.array([_median_small([p[0] for p in v]), _median_small([p[1] for p in v])])
+            for b, v in steps.items() if len(v) >= min_boxes}
 
 
 def parse_reads(raw):

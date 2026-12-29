@@ -3,7 +3,7 @@
 Usage: rules_umpire.py RULES_ARGS --umpire UMPIRE_ARGS
 The umpire output goes to the umpire subfolder and is the same as running rules_layer.py and then
 umpire_kit.py. The rules subfolder keeps the rules lookup and report. The umpire samples are decoded
-while the rules layer runs.
+while the rules layer runs. Name conservation runs on the dup3sd_b names first.
 """
 import gc
 import json
@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kit_team_restore as ktr
+import name_conservation as nc
 import rules_layer as rl
 import umpire_kit as uk
 
@@ -40,6 +41,7 @@ def main(argv=None):
             # The rules layer rarely moves the existing umpire boxes, so decode them ahead of time.
             req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(uk.group_tracks(T)).items()}
             early = (req, pool.submit(uk.read_frames, ua.video, req)) if req else None
+            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography)
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
@@ -50,6 +52,7 @@ def main(argv=None):
         os.mkdir(udir)
         wg.dump_pickle(lookup, os.path.join(rdir, f'{ra.name}_lookup.pkl'))
         wg.dump_json(rep, os.path.join(rdir, 'rules_report.json'), indent=1)
+        wg.dump_json(crep, os.path.join(rdir, 'name_conservation.json'), indent=1)
         with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
             f.write(json.dumps(T3))
         wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))

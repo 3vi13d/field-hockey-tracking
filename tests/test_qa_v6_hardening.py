@@ -180,16 +180,32 @@ def test_regression_missing_drawn_fails(game, tmp_path):
     assert rep["checks"]["drawn_regression_cases"]["status"] == "FAIL"
 
 
-def test_gk_outside_circle_flags_far_gk():
+def test_gk_outside_circle_inside_25_is_warning_only():
     H, v = _H()
-    # pitch (17.8, 16.1): image (178, 161); distance to left circle > 1
+    # pitch (17.8, 16.1): outside the left circle but inside the left 25 yd area -> warning, not fail
     far = dict(track_id=301, conf=0.9, bbox=[160, 60, 196, 161], team="gk")
     near = dict(track_id=295, conf=0.9, bbox=[20, 200, 48, 294], team="gk")  # pitch (3.4, 29.4)
-    tracks = _tracks({fi: [far] for fi in range(N)})
-    r = q6.check_gk_outside_circle(tracks, H, v)
-    assert r["status"] == "FAIL" and r["outside_circle_boxes"] == N
-    tracks = _tracks({fi: [near] for fi in range(N)})
-    assert q6.check_gk_outside_circle(tracks, H, v)["status"] == "PASS"
+    r = q6.check_gk_outside_circle(_tracks({fi: [far] for fi in range(N)}), H, v)
+    assert r["status"] == "PASS" and r["outside_circle_inside_25_boxes"] == N and r["beyond_own_25_boxes"] == 0
+    assert r["warning"]
+    assert q6.check_gk_outside_circle(_tracks({fi: [near] for fi in range(N)}), H, v)["status"] == "PASS"
+
+
+def test_gk_beyond_own_25_fails():
+    H, v = _H()
+    # right-end keeper (most boxes near x 97) seen at pitch x 60: beyond its own 25 (x < 74)
+    at_goal = dict(track_id=144, conf=0.9, bbox=[970, 200, 990, 267], team="gk")
+    mid = dict(track_id=144, conf=0.9, bbox=[600, 200, 620, 267], team="gk")
+    boxes = {fi: [at_goal] for fi in range(N)}
+    boxes[0] = [mid]
+    r = q6.check_gk_outside_circle(_tracks(boxes), H, v)
+    assert r["status"] == "FAIL" and r["beyond_own_25_boxes"] == 1
+    assert r["own_end_by_track"]["144"] == "right"
+    # just inside the 25 line plus tolerance (x 74.5) is a warning, not a fail
+    edge = dict(track_id=144, conf=0.9, bbox=[745, 200, 765, 267], team="gk")
+    boxes[0] = [edge]
+    r = q6.check_gk_outside_circle(_tracks(boxes), H, v)
+    assert r["status"] == "PASS" and r["outside_circle_inside_25_boxes"] == 1
 
 
 def test_gk_outside_circle_missing_homography_share_fails():

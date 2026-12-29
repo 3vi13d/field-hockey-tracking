@@ -92,13 +92,22 @@ def _frames(tracks):
     return tracks["frames"] if isinstance(tracks, dict) else tracks
 
 
+AREA_25_YD = 25.0
+
+
 def check_gk_outside_circle(tracks, H_arr, valid, margin_yd=OUTSIDE_MARGIN_YD,
-                            max_missing_share=MAX_MISSING_H_SHARE):
-    """FAIL on any visible GK box more than margin_yd outside both shooting circles, or when the
-    homography is missing or invalid on more than max_missing_share of frames with a visible GK."""
-    rule = (f"FAIL if any visible GK box is more than {margin_yd} yd outside the shooting circle "
-            f"(circle radius {CIRCLE_R} yd from the goal mouth, goal centre y {GOAL_CENTRE_Y}), or if the "
-            f"homography is missing on more than {max_missing_share:.0%} of frames with a visible GK")
+                            max_missing_share=MAX_MISSING_H_SHARE, area_yd=AREA_25_YD):
+    """HARD FAIL on any visible GK box beyond its own 25-yard line (plus margin_yd), per NFHS Rule 1-7.
+
+    GK boxes outside the shooting circle but inside their own 25-yard area are a warning only: keepers
+    may legally leave the circle, so the circle is a prior handled by the rules layer with the
+    keeper-kit prior. The GK label carries no team, so each GK track's own end is the end nearer the
+    median pitch x of that track's visible boxes. Also FAIL when the homography is missing or invalid
+    on more than max_missing_share of frames with a visible GK."""
+    rule = (f"FAIL if any visible GK box is more than {area_yd + margin_yd} yd from its own goal line, "
+            f"i.e. beyond its own {area_yd:.0f}-yard line plus {margin_yd} yd homography tolerance; "
+            f"WARNING (not fail) for GK boxes outside the shooting circle but inside the {area_yd:.0f} yd area; "
+            f"FAIL if the homography is missing on more than {max_missing_share:.0%} of frames with a visible GK")
     if H_arr is None or valid is None:
         return dict(status="FAIL", reason="homography missing", rule=rule)
     frames = _frames(tracks)
@@ -106,9 +115,7 @@ def check_gk_outside_circle(tracks, H_arr, valid, margin_yd=OUTSIDE_MARGIN_YD,
         return dict(status="FAIL", reason="tracks empty", rule=rule)
     gk_frames = 0
     missing = 0
-    outside = []
-    by_track = Counter()
-    checked = 0
+    boxes = []
     for idx, f in enumerate(frames):
         fi = int(f.get("win_frame", f.get("frame", idx)))
         gks = [t for t in f.get("tracks", []) if is_gk(t.get("team")) and visible(t)]
@@ -124,23 +131,49 @@ def check_gk_outside_circle(tracks, H_arr, valid, margin_yd=OUTSIDE_MARGIN_YD,
             if p is None:
                 missing += 1
                 continue
-            checked += 1
-            d = nearest_circle_distance(*p)
-            if d > margin_yd:
-                by_track[t["track_id"]] += 1
-                if len(outside) < 40:
-                    outside.append(dict(frame=fi, track_id=t["track_id"], pitch=[round(p[0], 2), round(p[1], 2)],
-                                        outside_circle_yd=round(d, 2)))
+            boxes.append((fi, t["track_id"], p[0], p[1]))
+    xs_by_track = {}
+    for _, tid, x, _ in boxes:
+        xs_by_track.setdefault(tid, []).append(x)
+    end_of = {tid: (0 if float(np.median(xs)) < PITCH_LEN / 2 else 1) for tid, xs in xs_by_track.items()}
+    beyond = []
+    beyond_by_track = Counter()
+    warn_by_track = Counter()
+    warn_examples = []
+    for fi, tid, x, y in boxes:
+        end = end_of[tid]
+        from_goal = x if end == 0 else PITCH_LEN - x
+        rec = dict(frame=fi, track_id=tid, own_end="left" if end == 0 else "right",
+                   pitch=[round(x, 2), round(y, 2)], from_own_goal_line_yd=round(from_goal, 2),
+                   outside_circle_yd=round(circle_distance(x, y, end), 2))
+        if from_goal > area_yd + margin_yd:
+            beyond_by_track[tid] += 1
+            if len(beyond) < 40:
+                beyond.append(rec)
+        elif circle_distance(x, y, end) > margin_yd:
+            warn_by_track[tid] += 1
+            if len(warn_examples) < 40:
+                warn_examples.append(rec)
     share = missing / gk_frames if gk_frames else 0.0
     reasons = []
-    if by_track:
-        reasons.append(f"{sum(by_track.values())} GK boxes more than {margin_yd} yd outside the circle")
+    if beyond_by_track:
+        reasons.append(f"{sum(beyond_by_track.values())} GK boxes beyond their own {area_yd:.0f}-yard line "
+                       f"(+{margin_yd} yd)")
     if share > max_missing_share:
         reasons.append(f"homography missing on {missing} of {gk_frames} frames with a visible GK ({share:.1%})")
-    return dict(status="FAIL" if reasons else "PASS", reason="; ".join(reasons) or None,
-                gk_frames=gk_frames, gk_boxes_checked=checked, gk_frames_without_homography=missing,
-                missing_homography_share=round(share, 4), outside_circle_boxes=sum(by_track.values()),
-                outside_by_track={str(k): v for k, v in by_track.most_common()}, examples=outside, rule=rule)
+    n_warn = sum(warn_by_track.values())
+    warning = (f"{n_warn} GK boxes outside the circle but inside their own {area_yd:.0f} yd area "
+               f"(warning only, rules layer)") if n_warn else None
+    return dict(status="FAIL" if reasons else "PASS", reason="; ".join(reasons) or None, warning=warning,
+                gk_frames=gk_frames, gk_boxes_checked=len(boxes), gk_frames_without_homography=missing,
+                missing_homography_share=round(share, 4),
+                beyond_own_25_boxes=sum(beyond_by_track.values()),
+                beyond_own_25_by_track={str(k): v for k, v in beyond_by_track.most_common()},
+                outside_circle_inside_25_boxes=n_warn,
+                outside_circle_inside_25_by_track={str(k): v for k, v in warn_by_track.most_common()},
+                own_end_by_track={str(k): ("left" if v == 0 else "right") for k, v in end_of.items()},
+                outside_circle_boxes=sum(beyond_by_track.values()) + n_warn,
+                examples=beyond, warning_examples=warn_examples, rule=rule)
 
 
 def check_keeper_missing_near_goal(tracks, H_arr, valid, width=1920, height=1080,

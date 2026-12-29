@@ -459,7 +459,8 @@ def main():
     print(f"OVERALL {rep['overall']}")
     for k, c in rep["checks"].items():
         extra = c.get("reason") or ""
-        print(f"  {k} {c['status']}{': ' + str(extra) if extra else ''}")
+        warn = c.get("warning")
+        print(f"  {k} {c['status']}{': ' + str(extra) if extra else ''}{' [warning: ' + str(warn) + ']' if warn else ''}")
     sys.exit(0 if rep["overall"] == "PASS" else 1)
 
 

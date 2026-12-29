@@ -12,6 +12,7 @@ python adaptive_kit_v3.py --tracks tracks_onfield.json --video clip.mp4 --out te
 import argparse, json, time, collections
 import cv2, numpy as np
 from sklearn.cluster import KMeans
+import safe_output
 
 NON_TEAM_LABELS = ('other', 'umpire', 'gk')
 BAND_NAMES = ('up', 'mid', 'sock')
@@ -518,7 +519,9 @@ def main():
     ap.add_argument('--other_sandwich_min_run', type=int, default=50, help='min run length to keep an A->other->A or other->A->other sandwich')
     ap.add_argument('--team_split_run', type=int, default=25, help='min smoothed run length to split Team A <-> Team B')
     ap.add_argument('--team_split_margin', type=float, default=0.40, help='min 3-band score margin (0..1.5) to confirm an A <-> B split')
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None), getattr(a, 'out_tracks', None), getattr(a, 'out_teams_split', None)])
 
     T = json.load(open(a.tracks))
     by = {f['win_frame']: f['tracks'] for f in T['frames']}
@@ -907,14 +910,14 @@ def main():
                                lower_weight=a.lower_weight, sock_weight=a.sock_weight,
                                team_split_run=a.team_split_run, team_split_margin=a.team_split_margin,
                                other_split_run=a.other_split_run),
-                   diag=diag, runtime_s=round(el, 2)), open(a.out, 'w'))
+                   diag=diag, runtime_s=round(el, 2)), safe_output.cli_open(a.out, 'w'))
     if a.out_tracks:
         T2 = dict(T); T2['name'] = str(T.get('name', '')) + '_v3split'
         T2['frames'] = [dict(f, tracks=[dict(t, track_id=int(seg_of_box[(n, j)])) for j, t in enumerate(f['tracks'])]) for n, f in enumerate(T['frames'])]
-        json.dump(T2, open(a.out_tracks, 'w'))
+        json.dump(T2, safe_output.cli_open(a.out_tracks, 'w'))
         if a.out_teams_split:
             ts = [[seg_label[t['track_id']] for t in f['tracks']] for f in T2['frames']]
-            json.dump(dict(teams=ts), open(a.out_teams_split, 'w'))
+            json.dump(dict(teams=ts), safe_output.cli_open(a.out_teams_split, 'w'))
     cnt = collections.Counter(track_label.values())
     bw = {b: round(kit_model['weights'][b], 2) for b in BAND_NAMES}
     bs = {b: round(kit_model['sep'][b], 2) for b in BAND_NAMES}

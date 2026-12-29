@@ -21,6 +21,7 @@ Output is encoded to H.264 yuv420p via ffmpeg (default 1280x720, configurable vi
 import argparse, json, subprocess, collections
 import cv2, numpy as np
 from ball_homography import load_homography
+import safe_output
 
 TEAMCOL = {
     "A": (200, 90, 30),        # blue (BGR)
@@ -225,7 +226,9 @@ def main():
     ap.add_argument("--title", default="Field hockey tracking")
     ap.add_argument("--max_trail_speed", type=float, default=85.0, help="max ball speed (px/frame) fallback to connect trail segments")
     ap.add_argument("--max_trail_speed_yd", type=float, default=55.0, help="max ball speed (yd/s) when homography is provided")
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
     out_w, out_h = [int(v) for v in a.out_size.lower().split("x")]
 
@@ -256,6 +259,7 @@ def main():
         ff_cmd += ["-i", a.video, "-map", "0:v:0", "-map", "1:a:0?", "-c:a", "copy", "-shortest"]
     ff_cmd += ["-c:v", "libx264", "-preset", a.preset, "-pix_fmt", "yuv420p",
                "-crf", str(a.crf), "-movflags", "+faststart", a.out]
+    safe_output.cli_check(a.out)
     ff = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
 
     hist = collections.deque(maxlen=13)

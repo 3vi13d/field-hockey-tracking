@@ -30,6 +30,7 @@ import time
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 from common import iou_matrix
+import safe_output
 
 
 def non_grass_fraction(frame_bgr, bbox):
@@ -163,7 +164,9 @@ def main():
                     help='shoe/cleat Lab Euclidean distance threshold for hard mismatch veto')
     ap.add_argument('--player_profiles', default=None,
                     help='optional player_profiles.json keyed by input track_id for jersey conflict veto')
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
     if a.pitch_ref and not a.homography:
         ap.error('--pitch_ref needs --homography')
@@ -871,7 +874,7 @@ def main():
                    n_ghost_dropped=n_ghost_dropped, n_dedup_dropped=n_dedup_dropped,
                    n_lowturf_dropped=n_lowturf_dropped, low_turf_output_ids=low_turf_output_ids,
                    low_turf_conf_output_ids=low_turf_conf_output_ids, empty_grass_output_ids=empty_grass_output_ids,
-                   frames=out_frames), open(a.out, 'w'))
+                   frames=out_frames), safe_output.cli_open(a.out, 'w'))
     print(f"{a.out}: input ids {len(obs)} -> tracklets {len(tracklets)} (splits {n_splits}, clusters {len(clusters)}) "
           f"-> output ids {len(new_id)} (links {n_links}, cluster_links {n_cluster_links}, interp {n_interpolated}, "
           f"ghost_drop {n_ghost_dropped}, dedup_drop {n_dedup_dropped}); "

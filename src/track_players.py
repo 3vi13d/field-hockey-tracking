@@ -23,6 +23,7 @@ from ultralytics.trackers.bot_sort import BOTSORT
 from ultralytics.utils import IterableSimpleNamespace, YAML
 from ultralytics.utils import checks
 from common import nms, remove_partial_boxes, intersection, area
+import safe_output
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -40,7 +41,9 @@ ap.add_argument('--out', required=True)
 ap.add_argument('--dets_out', default=None, help='also write per-frame detections here')
 ap.add_argument('--dets_in', default=None, help='replay cached per-frame detections JSON through the tracker offline')
 ap.add_argument('--save_video', default=None, help='also write a simple track overlay video (needs ffmpeg)')
+safe_output.add_cli_args(ap)
 a = ap.parse_args()
+safe_output.configure_cli(a, [getattr(a, 'out', None), getattr(a, 'dets_out', None), getattr(a, 'save_video', None)])
 
 torch.set_num_threads(a.threads)
 cached_dets = None
@@ -73,6 +76,7 @@ else:
 writer = None
 if a.save_video:
     import subprocess
+    safe_output.cli_check(a.save_video)
     writer = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
                                '-s', f'{W}x{H}', '-r', f'{fps}', '-i', '-', '-c:v', 'libx264', '-preset', 'fast',
                                '-pix_fmt', 'yuv420p', '-crf', '22', a.save_video], stdin=subprocess.PIPE)
@@ -150,8 +154,8 @@ t_trk += time.perf_counter() - t0
 
 json.dump(dict(name=os.path.basename(a.out), runtime_s=round(t_det + t_trk, 2), detect_runtime_s=round(t_det, 2),
                track_runtime_s=round(t_trk, 2), n_frames=len(dedup), fps=fps,
-               frames=[dict(win_frame=k, tracks=dedup[k]) for k in range(len(dedup))]), open(a.out, 'w'))
+               frames=[dict(win_frame=k, tracks=dedup[k]) for k in range(len(dedup))]), safe_output.cli_open(a.out, 'w'))
 if a.dets_out:
-    json.dump(dict(runtime_s=round(t_det, 2), n_frames=len(dets_out), dets=dets_out), open(a.dets_out, 'w'))
+    json.dump(dict(runtime_s=round(t_det, 2), n_frames=len(dets_out), dets=dets_out), safe_output.cli_open(a.dets_out, 'w'))
 print(f'{a.out}: {len(dedup)} frames, detect {t_det:.1f}s ({len(dedup) / max(t_det, 1e-9):.2f} fps), '
       f'track {t_trk:.2f}s, output boxes {sum(len(x) for x in dedup)}')

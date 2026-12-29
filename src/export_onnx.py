@@ -19,6 +19,7 @@ import time
 
 import cv2
 import numpy as np
+import safe_output
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], np.float32).reshape(3, 1, 1)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], np.float32).reshape(3, 1, 1)
@@ -26,26 +27,46 @@ IMAGENET_STD = np.array([0.229, 0.224, 0.225], np.float32).reshape(3, 1, 1)
 
 # ---------------------------------------------------------------- export
 
+def _export_targets(a):
+    targets = []
+    for weights, suffix in ((a.yolo, ""), (a.osnet, "_featuremaps")):
+        if weights:
+            stem = os.path.splitext(os.path.basename(weights))[0] + suffix
+            targets.append(os.path.join(a.out_dir, stem + ".onnx"))
+            if a.openvino:
+                targets.append(os.path.join(a.out_dir, stem + "_openvino_model"))
+    return targets
+
+
+def _prepare_export_dir(out_dir, targets):
+    for target in targets:
+        safe_output.cli_validate(target)
+    os.makedirs(out_dir, exist_ok=True)
+
+
 def export_yolo(weights: str, out_dir: str, imgsz: int = 1280, opset: int = 17, openvino: bool = False) -> dict:
     """Export a YOLO model to ONNX (static batch 1) and optionally to OpenVINO IR."""
     from ultralytics import YOLO
-    os.makedirs(out_dir, exist_ok=True)
+    import tempfile
     stem = os.path.splitext(os.path.basename(weights))[0]
+    dst_onnx = os.path.join(out_dir, stem + ".onnx")
+    dst_ov = os.path.join(out_dir, stem + "_openvino_model")
+    _prepare_export_dir(out_dir, [dst_onnx] + ([dst_ov] if openvino else []))
     made = {}
-    src = YOLO(weights).export(format="onnx", imgsz=imgsz, opset=opset, batch=1, dynamic=False,
-                               simplify=True, device="cpu")
-    dst = os.path.join(out_dir, stem + ".onnx")
-    if os.path.abspath(src) != os.path.abspath(dst):
-        shutil.move(src, dst)
-    made["onnx"] = dst
-    if openvino:
-        src = YOLO(weights).export(format="openvino", imgsz=imgsz, batch=1, dynamic=False, device="cpu")
-        dst = os.path.join(out_dir, stem + "_openvino_model")
-        if os.path.abspath(src.rstrip("/")) != os.path.abspath(dst):
-            if os.path.isdir(dst):
-                shutil.rmtree(dst)
-            shutil.move(src, dst)
-        made["openvino"] = dst
+    # Keep export files away from the directory containing the original weights.
+    with tempfile.TemporaryDirectory(prefix="fht_export_") as tmp:
+        copied = os.path.join(tmp, os.path.basename(weights))
+        shutil.copy2(weights, copied)
+        src = str(YOLO(copied).export(format="onnx", imgsz=imgsz, opset=opset, batch=1, dynamic=False,
+                                      simplify=True, device="cpu"))
+        safe_output.cli_check(dst_onnx)
+        shutil.move(src, dst_onnx)
+        made["onnx"] = dst_onnx
+        if openvino:
+            src = str(YOLO(copied).export(format="openvino", imgsz=imgsz, batch=1, dynamic=False, device="cpu"))
+            safe_output.backup_directory(dst_ov)
+            shutil.move(src, dst_ov)
+            made["openvino"] = dst_ov
     return made
 
 
@@ -76,10 +97,12 @@ def export_osnet(weights: str, out_dir: str, opset: int = 17, openvino: bool = F
     """Export OSNet feature maps ([B, 3, 256, 128] -> [B, C, 16, 8]) to ONNX with a dynamic batch."""
     import torch
     import onnx
-    os.makedirs(out_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(weights))[0] + "_featuremaps"
-    net = _FeatureMaps(load_osnet(weights))
     dst = os.path.join(out_dir, stem + ".onnx")
+    targets = [dst] + ([os.path.join(out_dir, stem + "_openvino_model")] if openvino else [])
+    _prepare_export_dir(out_dir, targets)
+    net = _FeatureMaps(load_osnet(weights))
+    safe_output.cli_check(dst)
     torch.onnx.export(net, torch.randn(batch, 3, 256, 128), dst, opset_version=opset,
                       input_names=["images"], output_names=["featuremaps"],
                       dynamic_axes={"images": {0: "batch"}, "featuremaps": {0: "batch"}}, dynamo=False)
@@ -88,6 +111,7 @@ def export_osnet(weights: str, out_dir: str, opset: int = 17, openvino: bool = F
     if openvino:
         import openvino as ov
         d = os.path.join(out_dir, stem + "_openvino_model")
+        safe_output.backup_directory(d)
         os.makedirs(d, exist_ok=True)
         ov.save_model(ov.convert_model(dst), os.path.join(d, stem + ".xml"))
         made["openvino"] = d
@@ -280,7 +304,9 @@ def main() -> None:
     ap.add_argument("--conf", type=float, default=0.10)
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--report", help="write the check report JSON here")
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [a.report] + _export_targets(a))
     if not a.yolo and not a.osnet:
         ap.error("give --yolo and/or --osnet")
     if a.check and not a.video:
@@ -301,7 +327,7 @@ def main() -> None:
     s = json.dumps(report, indent=1)
     print(s)
     if a.report:
-        json.dump(report, open(a.report, "w"), indent=1)
+        json.dump(report, safe_output.cli_open(a.report, "w"), indent=1)
 
 
 if __name__ == "__main__":

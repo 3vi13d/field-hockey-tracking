@@ -43,6 +43,7 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 from scipy.optimize import least_squares
+import safe_output
 
 
 # ---------------------------------------------------------------- masking
@@ -2296,12 +2297,16 @@ def main() -> None:
     fo.add_argument("--homography", required=True, help=".npz from the white_lines subcommand")
     fo.add_argument("--margin_yd", type=float, default=1.5)
     fo.add_argument("--out", required=True)
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    a.out = a.out + '.npz' if a.cmd in ('motion', 'white_lines') and not a.out.endswith('.npz') else a.out
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
     if a.cmd == "motion":
         r = estimate_motion(a.video, a.tracks, a.keyframe_interval)
-        np.savez(a.out, G=r["G"], kfs=r["kfs"], failed_keyframe_pairs=r["failed_keyframe_pairs"],
-                 runtime_sec=r["runtime_sec"], total_frames=r["total_frames"])
+        with safe_output.cli_open(a.out, "wb") as _fh:
+            np.savez(_fh, G=r["G"], kfs=r["kfs"], failed_keyframe_pairs=r["failed_keyframe_pairs"],
+                     runtime_sec=r["runtime_sec"], total_frames=r["total_frames"])
         print(f"{a.out}: {r['total_frames']} frames, {len(r['kfs'])} keyframes, "
               f"{len(r['failed_keyframe_pairs'])} keyframe pairs fell back to the consecutive chain, "
               f"{r['consecutive_failures']} consecutive pairs failed, {r['runtime_sec']:.1f}s")
@@ -2309,7 +2314,7 @@ def main() -> None:
         spec = json.load(open(a.points))
         H, rms = calibrate_reference(spec["points"])
         json.dump(dict(ref_frame=spec.get("ref_frame", 0), H_ref=H.tolist(), rms_m=round(rms, 4),
-                       n_points=len(spec["points"])), open(a.out, "w"), indent=1)
+                       n_points=len(spec["points"])), safe_output.cli_open(a.out, "w"), indent=1)
         print(f"{a.out}: H_ref from {len(spec['points'])} points, RMS {rms:.3f} m")
     elif a.cmd == "project":
         G = np.load(a.motion)["G"]
@@ -2322,7 +2327,7 @@ def main() -> None:
                 x1, y1, x2, y2 = tr["bbox"]
                 X, Y = project_points([[(x1 + x2) / 2.0, y2]], M[t])[0]
                 tr["pitch_xy_m"] = [round(float(X), 2), round(float(Y), 2)]
-        json.dump(T, open(a.out, "w"))
+        json.dump(T, safe_output.cli_open(a.out, "w"))
         print(f"{a.out}: pitch coordinates added (foot point = middle of bottom edge)")
     elif a.cmd == "drift":
         G = np.load(a.motion)["G"]
@@ -2331,13 +2336,14 @@ def main() -> None:
     elif a.cmd == "white_lines":
         u, v = [float(s) for s in a.anchor_uv.split(",")]
         r = track_clip_homographies(a.video, a.anchor_yard, u, v, reanchor_interval=a.reanchor_interval)
-        np.savez_compressed(
-            a.out,
-            H_img_to_pitch_yd=r["H_img_to_pitch_yd"],
-            H_img_to_pitch_m=r["H_img_to_pitch_m"],
-            valid_mask=r["valid_mask"],
-            fps=r["fps"],
-        )
+        with safe_output.cli_open(a.out, "wb") as _fh:
+            np.savez_compressed(
+                _fh,
+                H_img_to_pitch_yd=r["H_img_to_pitch_yd"],
+                H_img_to_pitch_m=r["H_img_to_pitch_m"],
+                valid_mask=r["valid_mask"],
+                fps=r["fps"],
+            )
         meds = [s["median_px"] for s in r["keyframe_stats"].values() if s.get("median_px", 999) < 10]
         print(f"{a.out}: {r['n_frames']} frames, {r['valid_frac']*100:.1f}% locked, "
               f"{len(r['keyframe_stats'])} keyframes anchored ({len(r['reanchor_events'])} bank re-anchors, "
@@ -2351,7 +2357,7 @@ def main() -> None:
         t0 = time.perf_counter()
         out, summary = filter_off_pitch_tracks(T, Hs, a.margin_yd, valid_mask=vm)
         summary["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
-        json.dump(out, open(a.out, "w"))
+        json.dump(out, safe_output.cli_open(a.out, "w"))
         print(json.dumps(summary))
 
 if __name__ == "__main__":

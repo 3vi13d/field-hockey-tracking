@@ -43,3 +43,7 @@ pyenv/
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Local, private configuration (never commit)
+configs/*.local.json
+player_profiles_roster_override.json

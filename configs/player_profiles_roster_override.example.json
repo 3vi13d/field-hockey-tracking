@@ -1,0 +1,13 @@
+{
+ "about": "Synthetic example of a profile roster override. Copy it next to a generated player_profiles.json as player_profiles_roster_override.json to allow extra jersey numbers in the propagated name conflict check. The numbers and names below are fake.",
+ "add": {
+  "4": {
+   "player_name": "player_04",
+   "team": "A"
+  },
+  "11": {
+   "player_name": "player_11",
+   "team": "A"
+  }
+ }
+}

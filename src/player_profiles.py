@@ -26,6 +26,7 @@ import re
 import time
 import cv2
 import numpy as np
+import safe_output
 
 
 # ---------------------------------------------------------------------------
@@ -894,7 +895,9 @@ def main():
     ap.add_argument("--min_vote_share", type=float, default=0.55)
     ap.add_argument("--min_margin", type=float, default=1.5)
     ap.add_argument("--clahe_fallback", action="store_true")
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
     with open(a.tracks, "r", encoding="utf-8") as f:
         tracks_data = json.load(f)
@@ -917,7 +920,15 @@ def main():
         min_margin=a.min_margin,
         enable_clahe_fallback=a.clahe_fallback,
     )
-    with open(a.out, "w", encoding="utf-8") as f:
+    import os as _os
+    _override = _os.path.join(_os.path.dirname(_os.path.abspath(a.out)), "player_profiles_roster_override.json")
+    if not _os.path.isfile(_override):
+        _override = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "player_profiles_roster_override.json")
+    if _os.path.isfile(_override):
+        with open(_override, encoding="utf-8") as _f:
+            _add = json.load(_f)["add"]
+        result["summary"]["roster_additions"] = _add
+    with safe_output.cli_open(a.out, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
     print(json.dumps(result["summary"]))
 

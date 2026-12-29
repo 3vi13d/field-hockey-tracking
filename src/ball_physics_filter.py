@@ -20,6 +20,7 @@ import json
 import time
 import numpy as np
 from ball_homography import load_homography
+import safe_output
 
 
 def _infer_step(frames):
@@ -703,7 +704,9 @@ def main():
     ap.add_argument('--low_conf_ext_min_hits', type=int, default=1, help='min hits required to commit outward low-conf extension')
     ap.add_argument('--short_gap_guard', type=int, default=4, help='reject impossible-speed restarts within this many frames of the last accepted detection (0 disables)')
     ap.add_argument('--corroborate_singletons', action='store_true', help='corroborate isolated high-conf anchors with tight low-conf neighbors')
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
     t0 = time.perf_counter()
     data = json.load(open(a.inp))
@@ -769,7 +772,7 @@ def main():
     out_obj = dict(data)
     out_obj['frames'] = out_frames
     out_obj['physics_filter'] = stats
-    json.dump(out_obj, open(a.out, 'w'))
+    json.dump(out_obj, safe_output.cli_open(a.out, 'w'))
     print(f"{a.out}: in={stats['n_input']} speed_drop={stats['n_removed_speed']} "
           f"spike_drop={stats['n_removed_spike']} interp={stats['n_interpolated']} "
           f"out={stats['n_output']} ({stats['runtime_ms']:.2f} ms)")

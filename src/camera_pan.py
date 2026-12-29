@@ -21,6 +21,8 @@ python src/camera_pan.py --tracks tracks.json --state identity.json --out identi
 from __future__ import annotations
 
 import argparse
+
+import safe_output
 import json
 from collections import defaultdict
 
@@ -188,7 +190,10 @@ def main():
     ap.add_argument("--tracks", required=True)
     ap.add_argument("--state", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--overwrite", action="store_true",
+                    help="allow replacing an existing --out file; the old file is backed up first")
     a = ap.parse_args()
+    safe_output.check_write(a.out, a.overwrite)
     tracks = json.load(open(a.tracks))
     doc = json.load(open(a.state))
     drawn = {}
@@ -204,7 +209,7 @@ def main():
         applied=result["pan_applied"],
         cuts=result["pan_cache"]["cuts"],
     )
-    json.dump(payload, open(a.out, "w"), indent=1)
+    json.dump(payload, safe_output.guarded_open(a.out, "w", a.overwrite), indent=1)
     print(json.dumps(dict(applied=len(result["pan_applied"]), jump_cuts=len(result["pan_cache"]["cuts"]))))
 
 

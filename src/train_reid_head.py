@@ -22,6 +22,7 @@ import torch.nn.functional as F
 from sklearn.metrics import roc_auc_score
 
 from reid_embedder import FieldHockeyReID, turf_mask_crop, part_color_hist
+import safe_output
 
 
 def torso_color_hist(bgr: np.ndarray) -> np.ndarray:
@@ -130,7 +131,9 @@ def main():
     ap.add_argument("--step", type=int, default=6)
     ap.add_argument("--split_k", type=int, default=100, help="Held-out evaluation starts at k >= split_k")
     ap.add_argument("--out_json", default=None)
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out_json', None)])
 
     t0 = time.perf_counter()
     emb_raw = FieldHockeyReID(a.reid, mode="raw")
@@ -204,7 +207,7 @@ def main():
               f"pos={m['pos_cos']:.3f} neg={m['neg_cos']:.3f} margin={m['margin']:+.3f}")
     print(f"Done in {time.perf_counter() - t0:.2f}s ({len(all_meta)} crops)")
     if a.out_json:
-        json.dump(results, open(a.out_json, "w"), indent=2)
+        json.dump(results, safe_output.cli_open(a.out_json, "w"), indent=2)
 
 
 if __name__ == "__main__":

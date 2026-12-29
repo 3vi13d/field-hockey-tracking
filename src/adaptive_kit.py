@@ -17,11 +17,14 @@ python adaptive_kit.py --tracks tracks.json --video clip.mp4 --out teams.json [-
 import argparse, json, time, collections
 import cv2, numpy as np
 from sklearn.cluster import KMeans
+import safe_output
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--tracks', required=True); ap.add_argument('--video', required=True); ap.add_argument('--out', required=True)
 ap.add_argument('--min_len', type=int, default=10)
+safe_output.add_cli_args(ap)
 a = ap.parse_args()
+safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
 T = json.load(open(a.tracks))
 by = {f['win_frame']: f['tracks'] for f in T['frames']}
@@ -92,6 +95,6 @@ team_of = {meta[k]['tid']: ('A' if lab[k] == dark else 'B') for k in range(len(m
 teams = [[team_of[t['track_id']] for t in fr['tracks']] for fr in T['frames']]
 el = time.perf_counter() - t0
 json.dump(dict(teams=teams, track_team={str(k): v for k, v in team_of.items()}, n_tracks=len(tids), n_fit=int(fit.sum()),
-               median_height=med_h, cluster_shirt_L=shirtL, runtime_s=round(el, 2)), open(a.out, 'w'))
+               median_height=med_h, cluster_shirt_L=shirtL, runtime_s=round(el, 2)), safe_output.cli_open(a.out, 'w'))
 cnt = collections.Counter(team_of.values())
 print(f'{a.out}: {len(tids)} tracks ({int(fit.sum())} fitted), teams {dict(cnt)}, {el:.2f}s')

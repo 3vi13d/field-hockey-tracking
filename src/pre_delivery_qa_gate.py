@@ -38,6 +38,7 @@ import subprocess
 import sys
 
 import numpy as np
+import safe_output
 
 DEFAULTS = dict(
     # static turf-mark locks
@@ -632,6 +633,31 @@ def check_roster_team_mismatch(tracks, profiles, teams=None):
                 rule="FAIL if the roster name drawn by render_overlay.py (profile looked up by profile_track_id, kept only when the profile team matches the drawn team, with A matching A_gk and B matching B_gk) lands on a box of the other team, a side-less gk, or an umpire. Raw profile/team mismatches that the renderer suppresses are reported but do not fail")
 
 
+
+READS_NAME = "ocr_A_reads_every_frame.json"
+
+def find_reads_path(tracks_path, reads_path=None):
+    """Return the jersey reads file, or None if it cannot be found.
+    An explicit reads_path is used as given. Otherwise look for v4/ocr_A_reads_every_frame.json
+    in the analysis root of this script and in every parent of the tracks file."""
+    if reads_path:
+        p = Path(reads_path)
+        return str(p) if p.is_file() else None
+    starts = []
+    if tracks_path:
+        starts.append(Path(tracks_path).resolve().parent)
+    starts.append(Path(__file__).resolve().parent)
+    seen = set()
+    for start in starts:
+        for parent in [start, *start.parents]:
+            if parent in seen:
+                continue
+            seen.add(parent)
+            cand = parent / "v4" / READS_NAME
+            if cand.is_file():
+                return str(cand)
+    return None
+
 def run_gate(tracks_path, ball_path, homography_path, video=None, source=None, fps=None, teams_path=None, profiles_path=None, renderer_path=None, reads_path=None, roster_path=None):
     tracks = json.load(open(tracks_path))
     ball = json.load(open(ball_path))
@@ -691,6 +717,7 @@ def run_gate(tracks_path, ball_path, homography_path, video=None, source=None, f
     checks["radar_orientation"] = q4.check_radar_orientation(renderer_path)
     checks["stationary_ball_window"] = q4.check_stationary_ball_window(ball)
     checks["lock_lost_ball"] = q4.check_lock_lost_ball(ball, valid)
+    reads_path = find_reads_path(tracks_path, reads_path)
     reads = json.load(open(reads_path)) if reads_path else None
     roster = None
     if roster_path:
@@ -701,7 +728,10 @@ def run_gate(tracks_path, ball_path, homography_path, video=None, source=None, f
         pp = json.load(open(profiles_path))
         pp = pp.get("tracks", pp)
         roster = {str(v["jersey_number"]) for v in pp.values() if isinstance(v, dict) and v.get("jersey_number") is not None}
-    checks["propagated_name_conflict"] = q4.check_propagated_name_conflict(tracks, reads, roster)
+    if roster is not None and profiles_path and not roster_path:
+        roster = set(roster) | set(q4.profile_roster_additions(profiles_path, json.load(open(profiles_path))))
+    checks["propagated_name_conflict"] = q4.check_propagated_name_conflict(
+        tracks, reads, roster, piece_of=q4.load_conflict_pieces(tracks_path))
     checks["same_name_two_tracks"] = q4.check_same_name_two_tracks(tracks)
     checks["team_a_name_once_per_frame"] = q4.check_team_a_name_once_per_frame(tracks, profiles_map)
     checks["relink_speed"] = q4.check_relink_speed(tracks)
@@ -725,14 +755,16 @@ def main():
                     help="optional player_profiles.json for team-label vs profile consistency")
     ap.add_argument("--reads", default=None, help="optional jersey OCR reads JSON")
     ap.add_argument("--roster", default=None, help="optional roster JSON used to veto OCR reads")
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None)])
     src_dir = str(Path(__file__).resolve().parent)
     if src_dir not in sys.path:
         sys.path.insert(0, src_dir)
     rep = run_gate(a.tracks, a.ball, a.homography, a.video, a.source, a.fps, a.teams, a.player_profiles, a.renderer, a.reads, a.roster)
     txt = json.dumps(rep, indent=2)
     if a.out:
-        open(a.out, "w").write(txt)
+        safe_output.cli_open(a.out, "w").write(txt)
     c = rep["checks"]
     print(f"OVERALL {rep['overall']}")
     s = c["static_turf_mark_locks"]

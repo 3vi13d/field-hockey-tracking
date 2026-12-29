@@ -103,6 +103,10 @@ def _write_synth(d):
 
 def _run_stitch(d, extra):
     out = os.path.join(d, "out.json")
+    n = 1
+    while os.path.exists(out):
+        n += 1
+        out = os.path.join(d, f"out_{n}.json")
     subprocess.run(
         [sys.executable, os.path.join(SRC, "stitch_tracks.py"), "--inp", os.path.join(d, "inp.json"),
          "--team_json", os.path.join(d, "teams.json"), "--out", out, "--video", os.path.join(d, "syn.mp4")] + extra,

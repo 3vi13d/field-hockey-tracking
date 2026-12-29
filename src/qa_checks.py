@@ -304,42 +304,145 @@ def check_lock_lost_ball(ball, valid):
                 rule="FAIL if a ball with confidence < 0.55 remains on a pitch-lock-lost frame")
 
 
-def check_propagated_name_conflict(tracks, reads=None, roster=None):
-    """FAIL if a propagated name disagrees with a clear jersey read earlier or later on the same track."""
-    bad = []
+CONFLICT_CLEAN_CONF = 0.80
+CONFLICT_MIN_OTHER = 2
+
+def _numeric_jersey(txt):
+    txt = str(txt)
+    return bool(txt) and all("0" <= c <= "9" for c in txt)
+
+def profile_roster_additions(profiles_path, profiles=None):
+    """Extra allowed jerseys for a generated per-game profile roster.
+    Read the sidecar next to the profiles file, plus additions saved by the profile builder."""
+    added = {}
+    if isinstance(profiles, dict):
+        saved = (profiles.get("summary") or {}).get("roster_additions") or {}
+        added.update(saved)
+    if profiles_path:
+        from pathlib import Path
+        import json
+        p = Path(profiles_path).with_name("player_profiles_roster_override.json")
+        if p.is_file():
+            with open(p) as f:
+                data = json.load(f)
+            extra = data.get("add") if isinstance(data, dict) else None
+            if not isinstance(extra, dict):
+                raise ValueError(f"invalid profile roster override: {p}")
+            for num, v in extra.items():
+                if not _numeric_jersey(num) or not isinstance(v, dict) or not v.get("player_name"):
+                    raise ValueError(f"invalid profile roster override entry {num!r}: {p}")
+                added[str(num)] = v
+    return added
+
+def load_conflict_pieces(tracks_path=None, drawn_path=None):
+    """Load piece_of from the drawn output, or the single drawn output beside the tracks."""
+    from pathlib import Path
+    import pickle
+    p = Path(drawn_path) if drawn_path else None
+    if p is None and tracks_path:
+        found = sorted(Path(tracks_path).resolve().parent.glob("*_drawn.pkl"))
+        if len(found) == 1:
+            p = found[0]
+    if p is None or not p.is_file():
+        return None
+    with open(p, "rb") as f:
+        d = pickle.load(f)
+    return d.get("piece_of") if isinstance(d, dict) else None
+
+def check_propagated_name_conflict(tracks, reads=None, roster=None, piece_of=None):
+    """FAIL if dominant clean reads of another number disagree with a propagated name."""
+    rule = ("FAIL if one different number has clean numeric reads (confidence >= 0.80) in at least 2 frames "
+            "and more such frames than the drawn number, on the same piece or, without piece data, the same track; "
+            "FAIL if the reads file is missing")
     if reads is None:
-        return dict(status="PASS", conflicts=0, note="no reads supplied",
-                    rule="FAIL if a propagated name conflicts with a clear jersey read on the same track")
+        return dict(status="FAIL", conflicts=0, note="reads file missing: cannot check propagated names against jersey reads", rule=rule)
+    roster_s = None if roster is None else {str(x) for x in roster}
     by_track = {}
     for k, v in reads.items():
-        fi, tid = str(k).split(":")
-        best = None
         rows = v.get("reads", v) if isinstance(v, dict) else v
+        best = None
+        clean = None
         for txt, cf in rows:
+            if cf < CONFLICT_CLEAN_CONF:
+                continue
             txt = str(txt)
-            if roster is not None and txt not in roster:
+            if not (txt and txt.isascii() and txt.isdigit()):
                 continue
-            if cf >= 0.80 and (best is None or cf > best[1]):
-                best = (txt, float(cf), int(fi))
-        if best:
-            by_track.setdefault(int(tid), []).append(best)
-    for f in tracks["frames"]:
-        fi = f["win_frame"]
-        for t in f["tracks"]:
-            if t.get("identity_source") != "propagated" and t.get("v5_identity_source") != "propagated":
+            cf = float(cf)
+            if roster_s is None or txt in roster_s:
+                if best is None or cf > best[1]:
+                    best = (txt, cf)
+            else:
+                if clean is None:
+                    clean = []
+                clean.append((txt, cf))
+        if best is not None or clean:
+            fi, tid = str(k).split(":")
+            by_track.setdefault(int(tid), []).append((int(fi), best, clean))
+
+    grouped = {}
+    cache = {}
+
+    def decisions(tid, ident):
+        key = (tid, ident)
+        if key in grouped:
+            return grouped[key]
+        groups = {}
+        outside = roster_s is not None and ident not in roster_s
+        for fi, best, extra in by_track.get(tid, ()):
+            if outside and extra:
+                for txt, cf in extra:
+                    if txt == ident and (best is None or cf > best[1]):
+                        best = (txt, cf)
+            if best is None:
                 continue
-            if not t.get("roster_profile"):
-                continue
-            ident = str(t["roster_profile"].get("jersey_number"))
-            for txt, cf, rfi in by_track.get(t["track_id"], []):
-                if txt == ident:
+            txt = best[0]
+            g = groups.setdefault(None, {})
+            g.setdefault(txt, set()).add(fi)
+            if piece_of is not None:
+                p = piece_of.get((tid, fi))
+                if p is not None:
+                    groups.setdefault(p, {}).setdefault(txt, set()).add(fi)
+        grouped[key] = groups
+        return groups
+
+    def decide(tid, ident, scope):
+        g = decisions(tid, ident).get(scope)
+        hit = None
+        if g:
+            own = len(g.get(ident, ()))
+            best_rank = None
+            for txt, fs in g.items():
+                n = len(fs)
+                if n < CONFLICT_MIN_OTHER or n <= own or txt == ident:
                     continue
                 if len(txt) == 1 and txt in ident:
                     continue
-                bad.append((fi, t["track_id"], ident, rfi, txt))
-                break
-    return dict(status="FAIL" if bad else "PASS", conflicts=len(bad), examples=bad[:10],
-                rule="FAIL if a propagated name conflicts with a clear jersey read earlier or later on the same track")
+                fi = min(fs)
+                rank = (-n, fi, txt)
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
+                    hit = (fi, txt)
+        return hit
+
+    bad = []
+    get_piece = piece_of.get if piece_of is not None else None
+    for f in tracks["frames"]:
+        fi = f["win_frame"]
+        for t in f["tracks"]:
+            if (t.get("identity_source") != "propagated" and t.get("v5_identity_source") != "propagated") or not t.get("roster_profile"):
+                continue
+            tid = t["track_id"]
+            ident = str(t["roster_profile"].get("jersey_number"))
+            p = get_piece((tid, fi)) if get_piece is not None else None
+            ck = (tid, ident, p)
+            try:
+                hit = cache[ck]
+            except KeyError:
+                hit = cache[ck] = decide(tid, ident, p)
+            if hit is not None:
+                bad.append((fi, tid, ident, hit[0], hit[1]))
+    return dict(status="FAIL" if bad else "PASS", conflicts=len(bad), examples=bad[:10], rule=rule)
 
 
 def check_same_name_two_tracks(tracks):

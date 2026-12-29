@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import commentary_events as ce  # noqa: E402
 import scoreboard_ocr as sb  # noqa: E402
+import safe_output
 
 
 def parse_roi(text: Optional[str]) -> Optional[Tuple[float, float, float, float]]:
@@ -51,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-scoreboard", action="store_true")
     p.add_argument("--include-samples", action="store_true", help="include every scoreboard sample in the output")
     p.add_argument("--include-transcript", action="store_true", help="include transcript segments in the output")
+    safe_output.add_cli_args(p)
     return p
 
 
@@ -85,6 +87,8 @@ def main(argv=None) -> int:
     out_path = args.out or os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         os.path.splitext(os.path.basename(video))[0] + "_events.json")
+
+    safe_output.configure_cli(args, [out_path])
 
     result: dict = {
         "video": os.path.basename(video),
@@ -208,7 +212,7 @@ def main(argv=None) -> int:
     }
     result["runtime_s"] = round(time.time() - t0, 2)
 
-    with open(out_path, "w") as f:
+    with safe_output.cli_open(out_path, "w") as f:
         json.dump(result, f, indent=2, default=float)
     print(json.dumps({
         "out": out_path,

@@ -30,6 +30,7 @@ from collections import defaultdict
 import numpy as np
 
 from ball_homography import load_homography
+import safe_output
 
 PITCH_LENGTH_YD = 100.0
 PITCH_WIDTH_YD = 60.0
@@ -880,7 +881,8 @@ def render_heatmaps_png(stats, spatial, out_path):
         color="#f8fafc", fontsize=13.5, fontweight="bold", y=0.98
     )
     plt.tight_layout(rect=[0, 0, 1, 0.93])
-    fig.savefig(out_path, dpi=160, facecolor=fig.get_facecolor())
+    with safe_output.cli_open(out_path, "wb") as _fh:
+        fig.savefig(_fh, format="png", dpi=160, facecolor=fig.get_facecolor())
     plt.close(fig)
 
 
@@ -991,7 +993,8 @@ def render_territory_png(stats, spatial, out_path):
         color="#f8fafc", fontsize=14, fontweight="bold", y=0.98,
     )
     plt.subplots_adjust(left=0.22, right=0.97, top=0.91, bottom=0.06)
-    fig.savefig(out_path, dpi=160, facecolor=fig.get_facecolor())
+    with safe_output.cli_open(out_path, "wb") as _fh:
+        fig.savefig(_fh, format="png", dpi=160, facecolor=fig.get_facecolor())
     plt.close(fig)
 
 
@@ -1017,7 +1020,9 @@ def main():
     ap.add_argument("--possession-hold-s", type=float, default=0.30)
     ap.add_argument("--circle-cooldown-s", type=float, default=1.5)
     ap.add_argument("--max-player-speed-yd-s", type=float, default=12.0)
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'out', None), getattr(a, 'out_heatmaps_png', None), getattr(a, 'out_territory_png', None)])
 
     tracks_data = json.load(open(a.tracks))
     homography = load_homography(a.homography)
@@ -1048,7 +1053,7 @@ def main():
     else:
         stats, spatial = res, None
 
-    with open(a.out, "w") as fh:
+    with safe_output.cli_open(a.out, "w") as fh:
         json.dump(stats, fh, indent=2)
 
     if a.out_heatmaps_png and spatial is not None:

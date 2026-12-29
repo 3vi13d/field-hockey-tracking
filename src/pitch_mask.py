@@ -18,6 +18,7 @@ Output keeps the input format.
 """
 import argparse, json, collections, time
 import cv2, numpy as np
+import safe_output
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--tracks', required=True); ap.add_argument('--video', required=True); ap.add_argument('--out', required=True)
@@ -32,7 +33,9 @@ ap.add_argument('--static_boundary_min_len', type=int, default=20,
 ap.add_argument('--min_track_turf', type=float, default=0.0,
                 help='drop any track whose median raw-turf box overlap is below this (0 disables)')
 ap.add_argument('--stats', default=None)
+safe_output.add_cli_args(ap)
 a = ap.parse_args()
+safe_output.configure_cli(a, [getattr(a, 'out', None), getattr(a, 'stats', None)])
 
 def pitch_region(f, up):
     hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
@@ -125,12 +128,12 @@ for fr in T['frames']:
             t = dict(t, turf=box_turf[(fr['win_frame'], j)])
         keep.append(t)
     out['frames'].append(dict(fr, tracks=keep))
-json.dump(out, open(a.out, 'w'))
+json.dump(out, safe_output.cli_open(a.out, 'w'))
 st = dict(total_boxes=total_boxes, removed_boxes=removed_boxes, off_field_tracks=off_tracks,
           static_boundary_tracks=static_boundary_tracks, low_turf_tracks=low_turf_tracks,
           removed_boxes_on_onfield_tracks=removed_on_onfield_tracks, margin=a.margin, min_on=a.min_on,
           static_boundary_turf=a.static_boundary_turf, static_boundary_span=a.static_boundary_span,
           min_track_turf=a.min_track_turf,
           runtime_s=round(time.perf_counter() - t0, 2))
-if a.stats: json.dump(st, open(a.stats, 'w'), indent=1)
+if a.stats: json.dump(st, safe_output.cli_open(a.stats, 'w'), indent=1)
 print(a.out, json.dumps(st))

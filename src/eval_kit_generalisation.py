@@ -23,6 +23,7 @@ import json
 import time
 from scipy.optimize import linear_sum_assignment
 from common import iou_matrix
+import safe_output
 
 REF_ALIASES = {'ref/gk', 'ref', 'gk', 'other', 'official', 'umpire', 'goalkeeper'}
 
@@ -139,7 +140,9 @@ def main():
     ap.add_argument('--step', type=int, default=6)
     ap.add_argument('--n_labels', type=int, default=150)
     ap.add_argument('--json', default=None)
+    safe_output.add_cli_args(ap)
     a = ap.parse_args()
+    safe_output.configure_cli(a, [getattr(a, 'json', None)])
 
     res = evaluate_kit(a.tracks, a.gt, a.iou, a.first, a.step, a.n_labels)
     print(f"{res['name']}: matched {res['matched_boxes']}/{res['gt_boxes']}  "
@@ -148,7 +151,7 @@ def main():
           f"(P={res['ref_gk_precision']} R={res['ref_gk_recall']})  "
           f"cross_coll {res['cross_team_collisions']}  ({res['runtime_ms']:.1f} ms)")
     if a.json:
-        json.dump(res, open(a.json, 'w'), indent=1)
+        json.dump(res, safe_output.cli_open(a.json, 'w'), indent=1)
 
 
 if __name__ == '__main__':

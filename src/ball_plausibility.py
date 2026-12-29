@@ -248,6 +248,61 @@ def drop_jumps(out, H, valid, fps):
             i += 1
 
 
+STILL_YD = 0.15
+STILL_MIN = 8
+STILL_TAGS = ('continues_to_kept_same_spot', 'continues_from_kept_same_spot', 'stationary_gap_fill',
+              'stick_hold_0636', 'departs_to_kept_trajectory', 'departure_bridge_0636', 'stick_hold',
+              'departure_bridge')
+
+
+def _tag(f):
+    return f.get('restored_v3c') or f.get('restored_v4') or f.get('restored')
+
+
+def check_still_runs(out, H, valid, pt, fps):
+    """A ball that sits perfectly still on the pitch is either held at a stick or a mark on the turf.
+    Keep it as a stick hold only when a player is in reach and the same path moves on or off that spot;
+    otherwise leave those frames without a ball."""
+    ids = [i for i, f in enumerate(out) if f.get('ball') and valid[i]]
+    if not ids:
+        return
+    Q = project_many(H, np.array(ids), np.array([out[i]['ball'] for i in ids], float))
+    step = MAX_SPEED / fps
+    seg = [0]
+    for k in range(1, len(ids)):
+        g = ids[k] - ids[k - 1]
+        brk = g > CARRY + 1 or math.hypot(Q[k, 0] - Q[k - 1, 0], Q[k, 1] - Q[k - 1, 1]) > step * g
+        seg.append(seg[-1] + brk)
+    seg = np.array(seg)
+    sb = np.searchsorted(seg, np.arange(seg[-1] + 2))
+    X, Y = Q[:, 0].tolist(), Q[:, 1].tolist()
+    k, n = 0, len(ids)
+    while k < n:
+        j = k + 1
+        while j < n and ids[j] - ids[j - 1] <= 5 and math.hypot(X[j] - X[k], Y[j] - Y[k]) <= STILL_YD:
+            j += 1
+        if j - k < STILL_MIN:
+            k += 1
+            continue
+        run = ids[k:j]
+        m = np.median(Q[k:j], 0)
+        if math.hypot(m[0] - 50.0, m[1] - 30.0) > 3.0 and not any(_tag(out[i]) in STILL_TAGS for i in run):
+            fi = np.array(run)
+            g3 = (fi // 3) * 3
+            src = np.where(pt['idx'][g3 + 1] > pt['idx'][g3], g3, fi)
+            near = attention(pt, src, Q[k:j])[0]
+            s0, s1 = sb[seg[k]], sb[seg[k] + 1]
+            moved = float(np.hypot(*(Q[s0:s1] - m).T).max())
+            held = sum(1 for i in run if not out[i].get('plausibility') and not out[i].get('interpolated'))
+            if (near <= STICK_YD).mean() >= 0.5 and (moved >= STICK_YD or held >= len(run) / 2):
+                for i in run:
+                    out[i] = dict(out[i], restored='stick_hold')
+            else:
+                for i in run:
+                    out[i] = dict(frame=i, ball=None, conf=0.0)
+        k = j
+
+
 def smooth(ball, low, tracks, H, valid):
     fps = float(ball.get('fps') or 29.97)
     frames = ball['frames']
@@ -299,6 +354,8 @@ def smooth(ball, low, tracks, H, valid):
     res = dict(ball)
     res['frames'] = out
     res = brt.fix_round_trips(res, tracks, H, valid)
+    drop_jumps(res['frames'], H, valid, fps)
+    check_still_runs(res['frames'], H, valid, pt, fps)
     drop_jumps(res['frames'], H, valid, fps)
     res['ball_plausibility'] = dict(distractors=spots)
     return res

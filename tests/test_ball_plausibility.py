@@ -22,6 +22,15 @@ class BallPlausibilityTest(unittest.TestCase):
         self.assertTrue(out['ball_plausibility']['distractors'])
         self.assertEqual(out['frames'][200]['ball'], real(200))
 
+    def test_drops_an_unattended_still_ball(self):
+        n = 60
+        H, V = np.tile(np.diag([0.05, 0.05, 1.0]), (n, 1, 1)), np.ones(n, bool)
+        ball = dict(fps=30.0, frames=[dict(frame=i, ball=[400.0, 400.0], conf=0.6) for i in range(n)])
+        tracks = dict(frames=[dict(win_frame=i, tracks=[dict(track_id=1, conf=0.9, team='A',
+                      bbox=[470, 360, 490, 400])]) for i in range(n)])
+        out = bp.smooth(ball, None, tracks, H, V)
+        self.assertIsNone(out['frames'][30]['ball'])
+
     def test_no_candidates_draws_nothing(self):
         n = 50
         H, V = np.tile(np.diag([0.05, 0.05, 1.0]), (n, 1, 1)), np.ones(n, bool)

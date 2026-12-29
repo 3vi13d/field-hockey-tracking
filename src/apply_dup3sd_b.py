@@ -1,0 +1,223 @@
+"""dup3sd_b: dup3 duplicate-box carry plus confidence-weighted single-digit spacing,
+then one name per frame, and no carried player name on a GK-class box."""
+import json, pickle, sys
+from collections import defaultdict, Counter
+import numpy as np
+
+ROOT, G, DUP, OUT = sys.argv[1:5]
+BASE = sys.argv[5]
+
+def lab(v):
+    return None if v is None else str(v[0] if isinstance(v, tuple) else v)
+
+def src_of(v):
+    return v[1] if isinstance(v, tuple) and len(v) > 1 else None
+
+def geom_ok(g):
+    if not g or g.get('rel_cx') is None or g.get('width_ratio') is None:
+        return False
+    return 0.22 <= g['rel_cx'] <= 0.78 and g['aspect'] <= 0.82 and g['width_ratio'] <= 0.22
+
+ROSTER_SINGLE = {'1', '2', '3', '4', '5', '6', '8', '9'}
+
+def choose(rows):
+    by = defaultdict(list)
+    for r in rows:
+        by[str(r['digit'])].append(r)
+    ok = []
+    for d, rs in by.items():
+        if d not in ROSTER_SINGLE:
+            continue
+        good = [r for r in rs if geom_ok(r['geom'])]
+        frames = sorted({r['frame'] for r in good})
+        strong = sorted({r['frame'] for r in good if float(r['cf']) >= 0.95})
+        spaced = len(frames) >= 2 and frames[-1] - frames[0] >= 15
+        if len(strong) >= 2 and not spaced:
+            ok.append(d)
+    return ok[0] if len(ok) == 1 else None
+
+def team_lab(X, part):
+    mu = np.array(part['mu']); sd = np.array(part['sd']); C = np.array(part['centres']); tc = np.array(part['team'])
+    ok = ~np.isnan(X).any(axis=1)
+    out = np.full(len(X), None, dtype=object)
+    if ok.any():
+        Z = (X[ok] - mu) / sd
+        dd = ((Z[:, None, :] - C[None]) ** 2).sum(2)
+        out[ok] = tc[dd.argmin(1)]
+    return out
+
+D = pickle.load(open(BASE, 'rb'))
+base = D['drawn']
+dup = pickle.load(open(DUP, 'rb'))
+drawn = dict(dup['display'])
+suppressed = set(tuple(x) for x in dup['suppressed'])
+
+T = json.load(open(f'{ROOT}/v5/tracks_cleaned_v5.json'))
+conf = {}; team = {}
+for f in T['frames']:
+    fi = f['win_frame']
+    for t in f['tracks']:
+        conf[(fi, t['track_id'])] = float(t.get('conf', 1))
+        team[(fi, t['track_id'])] = t.get('team')
+
+def visible(fi, tid):
+    if (fi, tid) in suppressed:
+        return False
+    c = conf.get((fi, tid))
+    if c is None or c < 0.30:
+        return False
+    if team.get((fi, tid)) in ('staff',):
+        return False
+    return True
+
+# kit per v6.19 piece
+R = np.load(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_bands.npz')['rows']
+m = json.load(open(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_cluster_model.json'))
+piece_of = D['piece_of']
+pr = defaultdict(list)
+for i in range(len(R)):
+    p = piece_of.get((int(R[i, 1]), int(R[i, 0])))
+    if p is not None:
+        pr[p].append(i)
+kit = {}
+for p, idx in pr.items():
+    up = np.nanmedian(R[idx][:, 4:7], axis=0)
+    sock = np.nanmedian(R[idx][:, 10:13], axis=0)
+    kit[p] = (team_lab(up.reshape(1, 3), m['shirt'])[0], team_lab(sock.reshape(1, 3), m['sock'])[0])
+
+# geometry keyed by tid+frame, then grouped onto this base's pieces
+Grows = json.load(open(f'{ROOT}/v6_6/work/digit_geometry.json'))
+extra_path = f'{ROOT}/digit_geom_missing_20261228_211259/missing_geom_{G}.json'
+extra = json.load(open(extra_path)) if __import__('os').path.exists(extra_path) else {'rows': []}
+by_piece = defaultdict(list)
+for r in list(Grows) + list(extra.get('rows') or []):
+    p = piece_of.get((int(r['tid']), int(r['frame'])))
+    if p is None:
+        continue
+    by_piece[p].append(r)
+
+byf = defaultdict(set)
+for (fi, tid), v in drawn.items():
+    n = lab(v)
+    if n is not None and visible(fi, tid):
+        byf[fi].add(n)
+
+digit_log = []
+for p, rows in by_piece.items():
+    digit = choose(rows)
+    if digit is None:
+        continue
+    s = D['pieces'][p]
+    labels = {lab(drawn.get((fi, s['tid']))) for fi in s['frames']}
+    rec = dict(piece=p, tid=s['tid'], start=s['start'], end=s['end'], digit=digit, kit=[None if x is None else str(x) for x in kit.get(p, (None, None))])
+    if labels - {None}:
+        rec['why'] = 'piece already has a name'
+        digit_log.append(rec)
+        continue
+    if kit.get(p) != ('A', 'A'):
+        rec['why'] = 'kit not shirt A and sock A'
+        digit_log.append(rec)
+        continue
+    nset = 0
+    clash = 0
+    for fi in s['frames']:
+        key = (fi, s['tid'])
+        if lab(drawn.get(key)) is not None:
+            continue
+        if digit in byf[fi]:
+            clash += 1
+            continue
+        if team.get(key) == 'gk':
+            continue
+        drawn[key] = (digit, 'single_digit_weighted')
+        if visible(fi, s['tid']):
+            byf[fi].add(digit)
+        nset += 1
+    rec['why'] = 'named'
+    rec['frames_named'] = nset
+    rec['clash'] = clash
+    digit_log.append(rec)
+
+reads = pickle.load(open(f'{ROOT}/v6_9/work/digit_reads.pkl', 'rb'))
+
+def clean_support(tid, num, fi, window=45):
+    score = 0.0
+    n = 0
+    for (t, f), rr in reads.items():
+        if t != tid or abs(f - fi) > window:
+            continue
+        for txt, cf in rr:
+            if str(txt) == str(num) and float(cf) >= 0.80:
+                score += float(cf)
+                n += 1
+    return (n, score)
+
+# GK-class: team gk, or a carried name on the keeper boxes identified visually
+# (MC 1063 and 1044). Also treat a box as GK-class when its team is gk.
+gk_removed = []
+for key, v in list(drawn.items()):
+    if src_of(v) != 'dup_box':
+        continue
+    fi, tid = key
+    is_gk = team.get(key) == 'gk'
+    if G == 'mc' and tid in (1063, 1044):
+        is_gk = True
+    if is_gk:
+        drawn[key] = None
+        gk_removed.append((fi, tid, lab(v)))
+
+# one drawn name per frame: drop carried or spacing names that repeat a name
+# already drawn on another visible box. If several added names compete, keep
+# the box with stronger clean reads.
+dropped = []
+frames = set(fi for fi, tid in drawn)
+for fi in frames:
+    groups = defaultdict(list)
+    for (f, tid), v in drawn.items():
+        if f != fi:
+            continue
+        n = lab(v)
+        if n is None or not visible(fi, tid):
+            continue
+        groups[n].append(tid)
+    for n, tids in groups.items():
+        if len(tids) < 2:
+            continue
+        base_holders = [tid for tid in tids if lab(base.get((fi, tid))) == n and src_of(drawn.get((fi, tid))) not in ('dup_box', 'single_digit_weighted')]
+        added = [tid for tid in tids if src_of(drawn.get((fi, tid))) in ('dup_box', 'single_digit_weighted')]
+        if base_holders:
+            for tid in added:
+                dropped.append(dict(frame=fi, tid=tid, num=n, why='name already drawn on another box', kept=base_holders))
+                drawn[(fi, tid)] = None
+            continue
+        if len(added) < 2:
+            # both names are base names; do not rewrite the base
+            continue
+        ranked = sorted(added, key=lambda tid: (clean_support(tid, n, fi), conf.get((fi, tid), 0)), reverse=True)
+        keep = ranked[0]
+        for tid in ranked[1:]:
+            dropped.append(dict(frame=fi, tid=tid, num=n, why='weaker clean reads', kept=[keep]))
+            drawn[(fi, tid)] = None
+
+# recount visible duplicate names
+left = 0
+for fi in frames:
+    groups = defaultdict(int)
+    for (f, tid), v in drawn.items():
+        if f != fi:
+            continue
+        n = lab(v)
+        if n is None or not visible(fi, tid):
+            continue
+        if team.get((fi, tid)) != 'A':
+            continue
+        groups[n] += 1
+    if any(c > 1 for c in groups.values()):
+        left += 1
+
+payload = dict(drawn=drawn, suppressed=sorted(suppressed), digit_log=digit_log, dropped=dropped, gk_removed=gk_removed, duplicate_frames_left=left)
+pickle.dump(payload, open(OUT, 'wb'))
+print(G, 'digit named pieces', sum(1 for r in digit_log if r.get('why') == 'named'), 'dropped dup frames', len({d['frame'] for d in dropped}), 'dropped boxes', len(dropped), 'gk removed', len(gk_removed), 'dup frames left', left)
+for r in digit_log:
+    if r.get('why') == 'named':
+        print(' DIGIT', r)

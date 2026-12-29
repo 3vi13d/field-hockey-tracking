@@ -162,5 +162,18 @@ class RegressionCasesTest(unittest.TestCase):
         self.assertEqual(t["passed"], 1)
 
 
+
+    def test_0141_track84_requires_24(self):
+        case = next(c for c in self.cases["cases"] if c["id"] == "game_b_0141_visible_numbers_named")
+        check = next(c for c in case["checks"] if c["id"] == "t84")
+        self.assertEqual((check["expect_number"], check["expect_name"]), ("24", "#24"))
+        self.assertNotIn("expect_named_one_of", check)
+        f0, f1 = case["frames"]
+        idx = tracks({fi: [(84, "A")] for fi in range(f0, f1 + 1)})
+        for value, expected in (("24", "pass"), ("4", "fail"), ("20", "fail"), ("13", "fail"), (None, "fail")):
+            drawn = {(fi, 84): (value, "x") for fi in range(f0, f1 + 1)} if value else {}
+            with self.subTest(value=value):
+                self.assertEqual(rc.score_check(check, case, drawn, idx)["status"], expected)
+
 if __name__ == "__main__":
     unittest.main()

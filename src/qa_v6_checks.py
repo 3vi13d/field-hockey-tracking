@@ -16,9 +16,13 @@ import json
 import math
 import os
 import pickle
+import sys
 from collections import Counter
 
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from owner_corrections import load_owner_corrections  # noqa: E402
 
 GOAL_CENTRE_Y = 26.6667
 GOAL_HALF_W = 2.0
@@ -318,14 +322,16 @@ def _visible_label(idx, drawn, fi, tid):
     return _label(drawn.get((fi, tid)))
 
 
-def score_game_a_cases(gt, drawn, tracks):
+def score_game_a_cases(gt, drawn, tracks, rules=None):
+    if rules is None:
+        rules = load_owner_corrections()
     """the owner's 18 game A corrections scored on the final drawn output, plus the #21 00:44-00:45 handoff."""
     idx = _index(tracks)
     rows = []
     for x in gt["identity"]:
         if x.get("case_type") == "coverage" or x.get("status") == "superseded":
             continue
-        if x.get("source") != "owner_correction" and not x.get("case_type"):
+        if x.get("source") != rules["correction_source"] and not x.get("case_type"):
             continue
         cid = x["id"]
         tid = x.get("track_id")
@@ -333,7 +339,7 @@ def score_game_a_cases(gt, drawn, tracks):
         ctype = x.get("case_type")
         truth = x.get("truth_number")
         noted = x.get("drawn_label_noted")
-        if cid == "owner_1143_later_13" and len(fr) == 2:
+        if cid in rules["expand_frame_range_ids"] and len(fr) == 2:
             fr = list(range(fr[0], fr[1] + 1))
         if ctype == "frame_invariant":
             if cid == "reg_f2068_at_most_one_21":
@@ -372,7 +378,7 @@ def score_game_a_cases(gt, drawn, tracks):
     hand = [_visible_label(idx, drawn, fi, 1143) for fi in range(1366, 1556)]
     named = sum(v == "21" for v in hand)
     share = named / len(hand)
-    rows.append(dict(id="game_a_0044_p21_handoff", status="pass" if share >= 0.8 else ("partial" if named else "fail"),
+    rows.append(dict(id=rules["handoff_row_id"], status="pass" if share >= 0.8 else ("partial" if named else "fail"),
                      kind="expected_name_drawn", truth="21", share=round(share, 3), frames=[1366, 1555],
                      drawn=dict(Counter(v if v is not None else "unnamed_or_not_drawn" for v in hand))))
     return rows

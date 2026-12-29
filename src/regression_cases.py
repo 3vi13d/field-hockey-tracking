@@ -251,14 +251,17 @@ def load_drawn(path):
 def game_a_corrections(game_a_root, drawn_path, tracks_path=None):
     """the owner's 18 game A corrections plus the 00:44-00:45 #21 handoff coverage case, read-only."""
     p = os.path.join(game_a_root, "v6_5", "score_names.py")
+    if not os.path.isfile(p):
+        p = os.path.join(HERE, "score_names.py")
     cwd = os.getcwd()
     os.chdir(game_a_root)
     try:
         g = {"__name__": "sn", "__file__": p}
         exec(compile(open(p).read(), p, "exec"), g)
+        rules = g["OWNER_RULES"]
         drawn = load_drawn(drawn_path)
         corr = g["score_corrections"](drawn)
-        cov = [c for c in g["coverage_cases"](drawn) if c["id"] == "owner_0045_t1143_p21"]
+        cov = [c for c in g["coverage_cases"](drawn) if c["id"] == rules["coverage_handoff_id"]]
     finally:
         os.chdir(cwd)
     # The stored coverage frame f1349 is before the handoff (track 1143 starts at f1366), so also
@@ -282,7 +285,7 @@ def game_a_corrections(game_a_root, drawn_path, tracks_path=None):
         x = byid.get(r["id"], {})
         tid = x.get("track_id")
         fr = list(x.get("frames") or [])
-        if r["id"] == "owner_1143_later_13" and len(fr) == 2:
+        if r["id"] in rules["expand_frame_range_ids"] and len(fr) == 2:
             fr = list(range(fr[0], fr[1] + 1))
         row = dict(id=r["id"], scoring_passed=bool(r["passed"]), case_type=x.get("case_type"),
                    truth=x.get("truth_number"))
@@ -290,7 +293,7 @@ def game_a_corrections(game_a_root, drawn_path, tracks_path=None):
             row["pickle_first"] = label_of(drawn.get((fr[0], tid)))
             row["visible_first"] = visible(fr[0], tid)
             truth = x.get("truth_number")
-            wants_name = x.get("case_type") == "correct_name" or r["id"] == "owner_5245_p22" or \
+            wants_name = x.get("case_type") == "correct_name" or r["id"] in rules["correct_name_ids"] or \
                 (x.get("drawn_label_noted") is None and x.get("truth_not_number") is None and truth is not None
                  and x.get("case_type") is None)
             row["expected_name_visible"] = (visible(fr[0], tid) == str(truth)) if truth is not None else None

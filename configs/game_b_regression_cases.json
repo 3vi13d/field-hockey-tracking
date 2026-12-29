@@ -370,19 +370,16 @@
       44.7,
       43.9
      ],
-     "expect_named_one_of": [
-      "4",
-      "13",
-      "20"
-     ],
      "expect_team": "A",
      "min_share": 0.8,
      "include_duplicates": true,
-     "side": "A"
+     "side": "A",
+     "expect_number": "24",
+     "expect_name": "#24"
     }
    ],
    "source": "the owner 28 Dec 2026",
-   "note": "team A tracks 91 A, 878 A, 892 A and 84 A are mostly unnamed although their numbers (the owner sees 4, 20 and 13) are very obvious. #20 is named on one box (track 93) at 01:44. Expected: each named with the correct player whenever the number is visible. Visual check of the source frames: 91 shows 13, 878 shows 20, 892 shows 4; 84's number was not legible in the frames checked, so 84 passes only if named 4, 20 or 13 (To confirm with the owner)."
+   "note": "team A tracks 91 A, 878 A, 892 A and 84 A are mostly unnamed although their numbers (the owner sees 4, 20 and 13) are very obvious. #20 is named on one box (track 93) at 01:44. Expected: each named with the correct player whenever the number is visible. Visual check of the source frames: 91 shows 13, 878 shows 20, 892 shows 4; the owner confirmed 28 Dec 2026 that 84 is 24 (#24), so 84 passes only if named 24."
   },
   {
    "id": "game_b_0147_t106_umpire_not_player",

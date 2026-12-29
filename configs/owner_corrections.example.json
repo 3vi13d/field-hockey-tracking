@@ -1,0 +1,15 @@
+{
+ "about": "Synthetic example of the owner-correction ids that name scoring treats specially. Copy to configs/owner_corrections.local.json (gitignored) and put the ids used by your own ground truth there.",
+ "correction_source": "owner_correction",
+ "expand_frame_range_ids": [
+  "owner_1143_later_13"
+ ],
+ "span_start_frame_ids": [
+  "owner_5245_p22"
+ ],
+ "correct_name_ids": [
+  "owner_5245_p22"
+ ],
+ "coverage_handoff_id": "owner_0045_t1143_p21",
+ "handoff_row_id": "game_a_0044_p21_handoff"
+}

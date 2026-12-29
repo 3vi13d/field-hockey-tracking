@@ -1,0 +1,13 @@
+{
+ "about": "Synthetic example of a label-correction file. Scoring applies files named ground_truth/eval_v6_0_segment_label_corrections_*.json in name order, without changing the original label file. Segment ids and names below are fake.",
+ "corrections": {
+  "seg_example_a": {
+   "shirt_number": "15",
+   "name": "player_15"
+  },
+  "seg_example_b": {
+   "shirt_number": "24",
+   "name": "player_24"
+  }
+ }
+}

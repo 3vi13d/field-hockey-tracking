@@ -15,6 +15,7 @@ import json
 import math
 import os
 import pickle
+import sys
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -39,6 +40,9 @@ SOURCE = "name_conserved"
 def label_of(v):
     if v is None:
         return None
+    if type(v) is tuple:
+        x = v[0]
+        return x if type(x) is str else str(x)
     return str(v[0] if isinstance(v, (tuple, list)) else v)
 
 
@@ -68,21 +72,30 @@ def nanmedian(X):
     return np.where(n > 0, (lo + hi) / 2, np.nan)
 
 
+def by_track(fi, tid):
+    """Stable order of rows grouped by track, keeping frame order inside each track."""
+    key = tid.astype(np.int64) * (1 << 32) + fi
+    if np.any(np.diff(key) < 0):
+        return np.argsort(key, kind="stable")
+    return None
+
+
 class Series:
     """Per-track rows sorted by frame."""
 
-    def __init__(self, fi, tid, values):
-        key = tid.astype(np.int64) * (1 << 32) + fi
-        if np.any(np.diff(key) < 0):
-            order = np.argsort(key, kind="stable")
-            fi, tid, values = fi[order], tid[order], values[order]
+    def __init__(self, fi, tid, values, ordered=False):
+        if not ordered:
+            order = by_track(fi, tid)
+            if order is not None:
+                fi, tid, values = fi[order], tid[order], values[order]
         self.v = values
         self.fi = fi
+        self.tid = tid
         self.span = {}
         if len(tid):
-            cut = np.flatnonzero(np.diff(tid)) + 1
-            for a, b in zip(np.r_[0, cut], np.r_[cut, len(tid)]):
-                self.span[int(tid[a])] = (int(a), int(b))
+            cut = (np.flatnonzero(np.diff(tid)) + 1).tolist()
+            starts, ends = [0] + cut, cut + [len(tid)]
+            self.span = {t: (a, b) for t, a, b in zip(tid[starts].tolist(), starts, ends)}
 
     def rows(self, tid, lo, hi):
         s = self.span.get(tid)
@@ -94,15 +107,8 @@ class Series:
 
 
 class Reads:
-    def __init__(self, reads, roster):
-        self.by = defaultdict(list)
-        for (tid, fi), rs in reads.items():
-            for txt, cf in rs:
-                txt = str(txt)
-                if cf >= READ_CONF and txt.isdigit() and len(txt) <= 2:
-                    self.by[tid].append((fi, txt))
-        for v in self.by.values():
-            v.sort()
+    def __init__(self, reads, roster, indexed=False):
+        self.by = reads if indexed else read_index(reads)
         self.roster = roster
 
     def counts(self, tid, lo, hi):
@@ -138,13 +144,49 @@ def member(x, sorted_frames):
     return sorted_frames[i] == x
 
 
+def hair_series(hair):
+    return Series(hair[:, 0].astype(int), hair[:, 1].astype(int), hair[:, 2:8].astype(float))
+
+
+def kit_series(bands):
+    b = bands[bands[:, 3] == 0]
+    return Series(b[:, 0].astype(int), b[:, 1].astype(int), b[:, 4:13].astype(float))
+
+
+def pitch_index(arr):
+    arr = arr[(arr[:, 4] > 0) & ~np.isnan(arr[:, 2])]
+    pfi, ptid = arr[:, 0].astype(np.int64), arr[:, 1].astype(np.int64)
+    pkey = ptid * (1 << 32) + pfi
+    order = np.argsort(pkey, kind="stable")
+    return pfi, ptid, arr[:, 2:4], pkey[order], arr[order, 2:4]
+
+
+def overlap_index(overlap):
+    out = defaultdict(list)
+    for fi, tid in np.asarray(overlap).reshape(-1, 2).tolist():
+        out[tid].append(fi)
+    for v in out.values():
+        v.sort()
+    return dict(out)
+
+
+def read_index(reads):
+    by = defaultdict(list)
+    for (tid, fi), rs in reads.items():
+        for txt, cf in rs:
+            txt = str(txt)
+            if cf >= READ_CONF and txt.isdigit() and len(txt) <= 2:
+                by[tid].append((fi, txt))
+    for v in by.values():
+        v.sort()
+    return dict(by)
+
+
 class Appearance:
-    def __init__(self, hair, bands, boxes):
+    def __init__(self, hair, bands, boxes, kitrows=None):
         # hair: fi, tid, 6 values; bands: fi, tid, teamB, interp, 9 Lab
-        self.hair = Series(hair[:, 0].astype(int), hair[:, 1].astype(int), hair[:, 2:8].astype(float))
-        keep = bands[:, 3] == 0
-        b = bands[keep]
-        self.kit = Series(b[:, 0].astype(int), b[:, 1].astype(int), b[:, 4:13].astype(float))
+        self.hair = hair if isinstance(hair, Series) else hair_series(hair)
+        self.kit = kitrows if kitrows is not None else kit_series(bands)
         self.boxes = boxes
         # Box height grows with image depth; compare each box with the typical height at that depth.
         pts = [(bb[3], bb[3] - bb[1]) for bx in boxes.values() for bb in itertools.islice(bx.values(), 0, None, 10)]
@@ -171,24 +213,32 @@ class Appearance:
         return np.concatenate([hv, kv, [self.height(tid, lo, hi)]])
 
     def height(self, tid, lo, hi):
-        bx = self.boxes.get(tid, {})
-        vals = []
-        for f in range(lo, hi + 1, 3):
-            bb = bx.get(f)
-            if bb is not None:
-                hgt = bb[3] - bb[1]
-                if self.fit is not None:
-                    hgt /= max(10.0, self.fit[0] * bb[3] + self.fit[1])
-                vals.append(hgt)
-        return float(np.median(vals)) if vals else np.nan
+        get = self.boxes.get(tid, {}).get
+        bbs = [bb for bb in map(get, range(lo, hi + 1, 3)) if bb is not None]
+        if not bbs:
+            return np.nan
+        B = np.array(bbs, float)
+        vals = B[:, 3] - B[:, 1]
+        if self.fit is not None:
+            vals = vals / np.maximum(10.0, self.fit[0] * B[:, 3] + self.fit[1])
+        vals.sort()
+        m = len(vals)
+        if vals[-1] != vals[-1]:
+            return float(np.median(vals))
+        return float(vals[m // 2] if m % 2 else (vals[m // 2 - 1] + vals[m // 2]) / 2)
 
 
 def learn_signatures(app, drawn, piece_of, pieces):
     """One signature per number from confidently named frames, and a within-player scale."""
     by = defaultdict(lambda: defaultdict(list))
+    confident = frozenset(CONFIDENT)
+    find = piece_of.get
     for (fi, tid), v in drawn.items():
-        if v is not None and source_of(v) in CONFIDENT:
-            p = piece_of.get((tid, fi))
+        if v is None:
+            continue
+        src = v[1] if type(v) is tuple and len(v) > 1 else source_of(v)
+        if src in confident:
+            p = find((tid, fi))
             if p is not None:
                 by[label_of(v)][p].append(fi)
     sigs, resid = {}, []
@@ -243,27 +293,26 @@ def conserve(D, base, kit_report, tracks, inputs):
 
     boxes = defaultdict(dict)
     corrected = set()
+    held_back = {tid for _, tid in suppressed}
     for fr in tracks["frames"]:
         fi = fr["win_frame"]
         for t in fr["tracks"]:
-            if t.get("team") == team and not t.get("staff") and t.get("conf", 1) >= MIN_CONF:
-                tid = t["track_id"]
-                if (fi, tid) not in suppressed and tid not in keepers:
-                    boxes[tid][fi] = t["bbox"]
-                    if t.get("team_corrected"):
-                        corrected.add((fi, tid))
+            if t.get("team") != team or t.get("staff") or not t.get("conf", 1) >= MIN_CONF:
+                continue
+            tid = t["track_id"]
+            if tid in keepers or (tid in held_back and (fi, tid) in suppressed):
+                continue
+            boxes[tid][fi] = t["bbox"]
+            if "team_corrected" in t and t["team_corrected"]:
+                corrected.add((fi, tid))
 
     held = defaultdict(dict)
     for (fi, tid), v in drawn.items():
         if v is not None:
             held[fi][label_of(v)] = tid
 
-    arr = inputs["pitch"]
-    arr = arr[(arr[:, 4] > 0) & ~np.isnan(arr[:, 2])]
-    pfi, ptid = arr[:, 0].astype(np.int64), arr[:, 1].astype(np.int64)
-    pkey = ptid * (1 << 32) + pfi
-    order = np.argsort(pkey, kind="stable")
-    pkey, pxy = pkey[order], arr[order, 2:4]
+    pre = inputs.get("prepared")
+    pfi, ptid, axy, pkey, pxy = pre["pitch"] if pre else pitch_index(inputs["pitch"])
 
     def pos(fi, tid):
         k = tid * (1 << 32) + fi
@@ -272,9 +321,12 @@ def conserve(D, base, kit_report, tracks, inputs):
             return float(pxy[i, 0]), float(pxy[i, 1])
         return None
 
-    bands = inputs["bands"]
     model = inputs["cluster_model"]
-    kitrows = Series(bands[:, 0].astype(int), bands[:, 1].astype(int), bands[:, 4:13].astype(float))
+    if pre:
+        kitrows = pre["kitrows"]
+    else:
+        bands = inputs["bands"]
+        kitrows = Series(bands[:, 0].astype(int), bands[:, 1].astype(int), bands[:, 4:13].astype(float))
     kit_cache = {}
 
     def home_kit(p):
@@ -288,11 +340,7 @@ def conserve(D, base, kit_report, tracks, inputs):
             kit_cache[p] = ok
         return kit_cache[p]
 
-    overlap = defaultdict(list)
-    for fi, tid in np.asarray(inputs["overlap"]).reshape(-1, 2).tolist():
-        overlap[tid].append(fi)
-    for v in overlap.values():
-        v.sort()
+    overlap = pre["overlap"] if pre else overlap_index(inputs["overlap"])
 
     def crossed(tid, lo, hi):
         fs = overlap.get(tid)
@@ -315,7 +363,7 @@ def conserve(D, base, kit_report, tracks, inputs):
                     return True
         return False
 
-    reads = Reads(inputs["reads"], set(inputs["roster"]))
+    reads = Reads(pre["reads"], set(inputs["roster"]), True) if pre else Reads(inputs["reads"], set(inputs["roster"]))
     log = dict(continuity=[], restarts=[], rejected=Counter())
 
     def put(tid, frames, name):
@@ -423,10 +471,9 @@ def conserve(D, base, kit_report, tracks, inputs):
                 log["continuity"].append(dict(tid=tid, name=name, start=pb["start"], end=target[-1], frames=n, kind="appearance_cut"))
 
     # 3. Restarts and crossings.
-    app = Appearance(inputs["hair"], bands, boxes)
+    app = Appearance(pre["hair"], None, boxes, pre["kit"]) if pre else Appearance(inputs["hair"], bands, boxes)
     sigs, amodel = learn_signatures(app, D["drawn"], piece_of, pieces)
     log["signatures"] = len(sigs)
-    
 
     visible = {}
     for i, pc in enumerate(pieces):
@@ -441,9 +488,9 @@ def conserve(D, base, kit_report, tracks, inputs):
 
     if np.any(np.diff(pfi) < 0):
         fo = np.argsort(pfi, kind="stable")
-        ffi, ftid, fxy = pfi[fo], ptid[fo], arr[fo, 2:4]
+        ffi, ftid, fxy = pfi[fo], ptid[fo], axy[fo]
     else:
-        ffi, ftid, fxy = pfi, ptid, arr[:, 2:4]
+        ffi, ftid, fxy = pfi, ptid, axy
 
     def crowd(fi, tid):
         p0 = pos(fi, tid)
@@ -453,7 +500,7 @@ def conserve(D, base, kit_report, tracks, inputs):
         d = np.hypot(fxy[a:b, 0] - p0[0], fxy[a:b, 1] - p0[1])
         return sum(1 for t in ftid[a:b][d <= 3.0].tolist() if t != tid and fi in boxes.get(t, ()))
 
-    starts = sorted((fs[0], i) for i, fs in visible.items())
+    starts = sorted((fs[0], i) for i, fs in visible.items() if len(fs) >= MIN_SAMPLES * 2)
     start_frames = [s for s, _ in starts]
 
     def piece_names(i):
@@ -470,7 +517,7 @@ def conserve(D, base, kit_report, tracks, inputs):
             if name is None:
                 continue
             last = fs[-1]
-            if name not in sigs:
+            if name not in sigs or len(fs) < MIN_SOURCE:
                 continue
             if any(held.get(f, {}).get(name, tid) != tid for f in range(last + 1, last + MAX_GAP + 1)):
                 continue
@@ -523,9 +570,6 @@ def conserve(D, base, kit_report, tracks, inputs):
                         continue
                     # A restart is a track that appears, not a cut inside a running track.
                     if any(f in boxes[dst] for f in range(s - 10, s)):
-                        continue
-                    fs = visible[j]
-                    if len(fs) < MIN_SAMPLES * 2:
                         continue
                     p1 = pos(s, dst)
                     if p1 is None or dist_m(p0, p1) > reach(s - last):
@@ -672,8 +716,35 @@ def roster_numbers(root):
     return out
 
 
-def apply_from_chain(root, drawn_path, D, tracks, homography):
-    """Run conservation on a dup3sd_b output, reading the chain outputs written beside it."""
+def _load_json(p):
+    with open(p) as f:
+        return json.load(f)
+
+
+def _load_pickle(p):
+    with open(p, "rb") as f:
+        return pickle.load(f)
+
+
+def _stamp(paths):
+    return [[os.path.realpath(p), os.path.getsize(p), os.stat(p).st_mtime_ns] for p in paths]
+
+
+def prepare_cache(bands_path, hair_path, boxes_path, reads_path):
+    """Sort the per-game inputs once so each run only reads them."""
+    with np.load(bands_path) as z:
+        bands, overlap = z["rows"], z["overlap"]
+    with np.load(hair_path) as z:
+        hair = z["rows"]
+    kitrows = Series(bands[:, 0].astype(int), bands[:, 1].astype(int), bands[:, 4:13].astype(float))
+    pack = lambda s: (s.fi, s.tid, s.v)
+    return dict(stamp=_stamp((bands_path, hair_path, boxes_path, reads_path)), kitrows=pack(kitrows),
+                kit=pack(kit_series(bands)), hair=pack(hair_series(hair)), pitch=pitch_index(np.load(boxes_path)),
+                overlap=overlap_index(overlap), reads=read_index(_load_pickle(reads_path)))
+
+
+def load_chain(root, drawn_path, homography):
+    """Read the inputs for conservation from the chain run beside a dup3sd_b output."""
     import dup3sd_b_config as dcfg
     run, fname = os.path.split(os.path.abspath(drawn_path))
     if not (fname.startswith("dup3sd_b_") and fname.endswith(".pkl")):
@@ -683,25 +754,47 @@ def apply_from_chain(root, drawn_path, D, tracks, homography):
     paths = dcfg.input_paths(cfg, root, game)
     if "hair" not in paths:
         raise ValueError(f"dup3sd_b config has no hair input for {game}")
-
-    def load_json(p):
-        with open(p) as f:
-            return json.load(f)
-
-    def load_pickle(p):
-        with open(p, "rb") as f:
-            return pickle.load(f)
-
-    kit_cfg = load_json(os.path.join(run, "name_drop_runtime_config.json"))
-    with np.load(kit_cfg["bands"]) as z:
-        bands, overlap = z["rows"], z["overlap"]
-    with np.load(paths["hair"]) as z:
-        hair = z["rows"]
+    kit_cfg = _load_json(os.path.join(run, "name_drop_runtime_config.json"))
     with np.load(homography) as z:
         fps = float(z["fps"])
-    inputs = dict(pitch=np.load(paths["boxes"]), bands=bands, overlap=overlap,
-                  cluster_model=load_json(kit_cfg["cluster_model"]), reads=load_pickle(paths["reads"]),
-                  roster=roster_numbers(root), hair=hair, keepers=dcfg.keeper_ids(cfg, game),
-                  team=kit_cfg.get("required_team", "A"), fps=fps)
-    base = load_pickle(os.path.join(run, f"{game}_v6_19c_drawn.pkl"))
-    return conserve(D, base, load_json(os.path.join(run, "clean_apply.json")), tracks, inputs)
+    inputs = dict(cluster_model=_load_json(kit_cfg["cluster_model"]), roster=roster_numbers(root),
+                  keepers=dcfg.keeper_ids(cfg, game), team=kit_cfg.get("required_team", "A"), fps=fps)
+    src = (kit_cfg["bands"], paths["hair"], paths["boxes"], paths["reads"])
+    cache = paths.get("conservation_cache")
+    pre = _load_pickle(cache) if cache and os.path.exists(cache) else None
+    if pre is not None and pre["stamp"] == _stamp(src):
+        for k in ("kitrows", "kit", "hair"):
+            pre[k] = Series(*pre[k], ordered=True)
+        inputs["prepared"] = pre
+    else:
+        with np.load(src[0]) as z:
+            inputs["bands"], inputs["overlap"] = z["rows"], z["overlap"]
+        with np.load(src[1]) as z:
+            inputs["hair"] = z["rows"]
+        inputs["pitch"] = np.load(src[2])
+        inputs["reads"] = _load_pickle(src[3])
+    base = _load_pickle(os.path.join(run, f"{game}_v6_19c_drawn.pkl"))
+    return base, _load_json(os.path.join(run, "clean_apply.json")), inputs
+
+
+def apply_from_chain(root, drawn_path, D, tracks, homography, loaded=None):
+    """Run conservation on a dup3sd_b output, reading the chain outputs written beside it."""
+    base, kit_report, inputs = loaded or load_chain(root, drawn_path, homography)
+    return conserve(D, base, kit_report, tracks, inputs)
+
+
+def main(argv):
+    """name_conservation.py ROOT BANDS HAIR BOXES READS OUT_PKL writes the sorted input cache."""
+    root = os.path.abspath(argv[0])
+    sys.path.insert(0, root)
+    import safe_output as wg
+    argv = list(argv)
+    wg.begin_run(root, "name_conservation_cache", argv)
+    _, bands, hair, boxes, reads, out = argv
+    path = wg.out_path(out)
+    wg.dump_pickle(prepare_cache(bands, hair, boxes, reads), path, protocol=pickle.HIGHEST_PROTOCOL)
+    print(path)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

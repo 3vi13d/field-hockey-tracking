@@ -10,6 +10,7 @@ import json
 import os
 import pickle
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +18,31 @@ import kit_team_restore as ktr
 import name_conservation as nc
 import rules_layer as rl
 import umpire_kit as uk
+
+
+def umpire_groups(T):
+    """The umpire boxes of each track, in the same track order as uk.group_tracks."""
+    groups = {}
+    for f in T['frames']:
+        fi = f['win_frame']
+        for t in f['tracks']:
+            if t.get('team') == 'umpire':
+                groups.setdefault(t['track_id'], []).append((fi, t))
+    seen = Counter(v[0][0] for v in groups.values())
+    tied = {tid for tid, v in groups.items() if seen[v[0][0]] > 1}
+    if not tied:
+        return groups
+    # Ties keep the order in which tracks first appear.
+    first = {}
+    for f in T['frames']:
+        for t in f['tracks']:
+            tid = t['track_id']
+            if tid in tied:
+                tied.remove(tid)
+                first[tid] = len(first)
+        if not tied:
+            break
+    return {tid: groups[tid] for tid in sorted(groups, key=lambda k: first.get(k, -1))}
 
 
 def main(argv=None):
@@ -35,13 +61,17 @@ def main(argv=None):
     gc_on = gc.isenabled()
     gc.disable()
     try:
-        T = json.load(open(ra.tracks))
-        D = pickle.load(open(ra.drawn, 'rb'))
+        with ThreadPoolExecutor(1) as loader:
+            # Read the conservation inputs while the tracks load.
+            loading = loader.submit(nc.load_chain, root, ra.drawn, ra.homography)
+            T = json.load(open(ra.tracks))
+            D = pickle.load(open(ra.drawn, 'rb'))
+            loaded = loading.result()
         with ThreadPoolExecutor(1) as pool:
             # The rules layer rarely moves the existing umpire boxes, so decode them ahead of time.
-            req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(uk.group_tracks(T)).items()}
+            req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(umpire_groups(T)).items()}
             early = (req, pool.submit(uk.read_frames, ua.video, req)) if req else None
-            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography)
+            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography, loaded)
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None

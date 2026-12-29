@@ -1,5 +1,5 @@
 {
- "about": "Synthetic example for the duplicate-box carry stage (src/dup3sd_b_config.py). Copy to configs/dup3sd_b.local.json (gitignored) and put your own game ids, input paths, keeper track ids, single-digit roster numbers and runner paths there. Input paths are relative to ROOT and may use {game}. Runner paths are absolute or relative to src. Name conservation (src/name_conservation.py) reads each game's hair input, made by src/extract_hair_features.py.",
+ "about": "Synthetic example for the duplicate-box carry stage (src/dup3sd_b_config.py). Copy to configs/dup3sd_b.local.json (gitignored) and put your own game ids, input paths, keeper track ids, single-digit roster numbers and runner paths there. Input paths are relative to ROOT and may use {game}. Runner paths are absolute or relative to src. Name conservation (src/name_conservation.py) reads each game's hair input, made by src/extract_hair_features.py, and an optional conservation_cache of sorted inputs made by src/name_conservation.py.",
  "inputs": {
   "tracks": "v5/tracks_cleaned_v5.json",
   "boxes": "v6_9/work/boxes.npy",
@@ -28,7 +28,8 @@
     9002
    ],
    "inputs": {
-    "hair": "hair_features/{game}_hair.npz"
+    "hair": "hair_features/{game}_hair.npz",
+    "conservation_cache": "name_conservation_cache/{game}_conservation_cache.pkl"
    }
   },
   "game_b": {

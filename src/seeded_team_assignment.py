@@ -199,14 +199,14 @@ def lab_hex(lab):
     r = cv2.cvtColor(a.reshape(1, 1, 3), cv2.COLOR_LAB2RGB)[0, 0]
     return '#%02x%02x%02x' % tuple(int(v) for v in r)
 
-def build(root, offline_dir, roster_path=None):
+def build(root, offline_dir, roster_path=None, band_rows=None):
     manifest_dir = offline_dir
     candidates = sorted(f[:-len('_bands.npz')] for f in os.listdir(manifest_dir) if f.endswith('_bands.npz'))
     if len(candidates) != 1:
         raise ValueError('expected one colour cache in ' + manifest_dir)
     short = candidates[0]
     gate = offline_dir
-    R = np.load(os.path.join(gate, short + '_bands.npz'))['rows']
+    R = np.load(os.path.join(gate, short + '_bands.npz'))['rows'] if band_rows is None else band_rows
     fi = R[:, 0].astype(int); tids = R[:, 1].astype(int)
     X = R[:, 4:13].reshape(-1, 3, 3)
     scale = learned_scale(X)

@@ -197,6 +197,28 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(len(drops), 1)
         self.assertEqual(rl.apply_drawn(D, drops)['drawn'], out['drawn'])
 
+    def test_keeper_piece_one_per_goal(self):
+        def track(kits, role='B'):
+            n = len(kits)
+            X = np.stack(kits)
+            return dict(kit=True, off=False, end=0, role=role, all_roles={role}, pads=.8, X=X, xf=np.arange(n),
+                        col=rl.track_kit(X), C=np.stack([KA, KB]), frames=list(range(n)), pt_frames=list(range(n)),
+                        pts=[(5.0, rl.GOAL_Y)] * n, prior=1.0)
+        tr = {1: track([KG] * 10, 'gk'), 2: track([KB] * 10 + [KG] * 10), 3: track([KB] * 10 + [KG + 2] * 10)}
+        from collections import defaultdict
+        free = rl.keeper_pieces(tr, {1}, SCALE, 3, {}, ('A', 'B'), defaultdict(set, {0: set(range(10))}))
+        self.assertEqual([p['tid'] for p in free], [2])
+        self.assertEqual((free[0]['start'], free[0]['end']), (10, 19))
+        self.assertEqual(len(rl._kit_pieces(['O', 'K', 'K', 'K'], range(4), 3)), 1)
+        taken = rl.keeper_pieces(tr, {1}, SCALE, 3, {}, ('A', 'B'), defaultdict(set, {0: set(range(20))}))
+        self.assertEqual(taken, [])
+        T = dict(frames=[frame(5, (2, 'B', 5, 26)), frame(12, (2, 'B', 5, 26))])
+        _, T = rl.apply_rules({'drawn': {}}, T, dict(roles={}, why={}, gk_side={}, piece_gk=free))
+        a, b = T['frames'][0]['tracks'][0], T['frames'][1]['tracks'][0]
+        self.assertEqual(a['team'], 'B')
+        self.assertNotIn('gk_side', a)
+        self.assertEqual((b['team'], b['gk_side']), ('gk', 'A'))
+
     def test_silhouette(self):
         img = np.zeros((200, 200, 3), np.uint8)
         img[:] = (40, 140, 40)

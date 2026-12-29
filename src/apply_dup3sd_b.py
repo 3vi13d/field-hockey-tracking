@@ -1,11 +1,14 @@
 """dup3sd_b: dup3 duplicate-box carry plus confidence-weighted single-digit spacing,
 then one name per frame, and no carried player name on a GK-class box."""
-import json, pickle, sys
+import json, os, pickle, sys
 from collections import defaultdict, Counter
 import numpy as np
 
 ROOT, G, DUP, OUT = sys.argv[1:5]
 BASE = sys.argv[5]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dup3sd_b_config as dcfg
+KEEPER = dcfg.keeper_ids(dcfg.load_config(), G)
 
 def lab(v):
     return None if v is None else str(v[0] if isinstance(v, tuple) else v)
@@ -152,15 +155,14 @@ def clean_support(tid, num, fi, window=45):
                 n += 1
     return (n, score)
 
-# GK-class: team gk, or a carried name on the keeper boxes identified visually
-# (MC 1063 and 1044). Also treat a box as GK-class when its team is gk.
+# GK-class: team gk, or a keeper track id listed for this game in the dup3sd_b config.
 gk_removed = []
 for key, v in list(drawn.items()):
     if src_of(v) != 'dup_box':
         continue
     fi, tid = key
     is_gk = team.get(key) == 'gk'
-    if G == 'mc' and tid in (1063, 1044):
+    if tid in KEEPER:
         is_gk = True
     if is_gk:
         drawn[key] = None

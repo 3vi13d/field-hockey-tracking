@@ -14,8 +14,11 @@ import numpy as np
 ROOT = os.path.abspath(sys.argv[1])
 G = sys.argv[2]
 RUN = os.environ['FHT_RUN_DIR']
-SCR = os.path.expanduser('~/fieldhockey/AI/_leon_lhoe150')
-C19C = '/Users/edcortis/fieldhockey/AI/tam_vs_mc_q1_analysis/v6_19c_code_20261228_212401/run_lost.py'
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dup3sd_b_config as dcfg
+CFG = dcfg.load_config()
+SCR = dcfg.runner_path(CFG, 'scripts', '.')
+C19C = dcfg.runner_path(CFG, 'v6_19c')
 
 sys.path.insert(0, ROOT)
 import safe_output as wg
@@ -137,7 +140,7 @@ files[os.path.abspath(mid_path)] = ('bytes', written[os.path.abspath(mid_path)].
 
 # keeper clear, same logic as the timing wrapper, writing protocol 4 bytes
 CARRY = {'carry_forward', 'carry_backward', 'carry_edge', 'dup_box', 'pan_compensated_rejoin', 'single_digit_weighted'}
-KEEPER = {1063, 1044} if G == 'mc' else set()
+KEEPER = dcfg.keeper_ids(CFG, G)
 
 def lab(v):
     return None if v is None else str(v[0] if isinstance(v, tuple) else v)

@@ -1,9 +1,11 @@
-"""Drop carried player names on GK-class boxes. MC tracks 1063 and 1044 are the keeper."""
+"""Drop carried player names on GK-class boxes. Keeper track ids come from the dup3sd_b config."""
 import os, sys, pickle
 from collections import Counter
 ROOT, G, INP = sys.argv[1:4]
 sys.path.insert(0, ROOT)
 import safe_output as wg
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dup3sd_b_config as dcfg
 run = wg.new_run_dir(ROOT, 'dup3sd_b')
 wg.set_run_dir(run)
 
@@ -13,7 +15,7 @@ def src(v):
     return v[1] if isinstance(v, tuple) and len(v) > 1 else None
 
 CARRY = {'carry_forward', 'carry_backward', 'carry_edge', 'dup_box', 'pan_compensated_rejoin', 'single_digit_weighted'}
-KEEPER = {1063, 1044} if G == 'mc' else set()
+KEEPER = dcfg.keeper_ids(dcfg.load_config(), G)
 
 d = pickle.load(open(INP, 'rb'))
 drawn = dict(d['drawn'])

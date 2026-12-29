@@ -1,11 +1,12 @@
-import ast
+import ast, math, statistics
 from pathlib import Path
 
 def load():
     path = Path(__file__).resolve().parents[1] / "src" / "clean_single_digit_name_kit.py"
     tree = ast.parse(path.read_text())
-    tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "kit_split_frames"]
-    env = {}
+    names = {"kit_split_frames", "appearance_changed"}
+    tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    env = {"math": math, "statistics": statistics}
     exec(compile(tree, str(path), "exec"), env)
     return env["kit_split_frames"]
 
@@ -37,3 +38,25 @@ def test_part_with_conflicting_digit():
            [3, "A", "A"], [4, "A", "A"], [5, "A", "A"]]
     blocked, _ = split(piece, "2", [dict(frame=4, digit="5")], kit, 2, "A")
     assert blocked == {1, 2, 3, 4, 5}
+
+MODEL = {name: dict(sd=[10, 10, 10], centres=[[0, 0, 0], [4, 4, 4]], team=["A", "B"])
+         for name in ("shirt", "sock")}
+
+def test_switch_includes_preceding_unsampled_frames():
+    split = load()
+    piece = dict(start=0, end=6, frames=list(range(7)))
+    tam = [0] * 9
+    other = [40] * 9
+    kit = [[0, "A", "A", tam], [1, "A", "A", tam], [2, None, None, tam]]
+    kit += [[f, "A", "B", other] for f in range(4, 7)]
+    blocked, _ = split(piece, "2", [], kit, 3, "A", MODEL)
+    assert blocked == {2, 3, 4, 5, 6}
+
+def test_local_sock_change_without_body_appearance_change():
+    split = load()
+    piece = dict(start=0, end=5, frames=list(range(6)))
+    tam = [0] * 9
+    background = [0, 0, 0, 0, 0, 0, 12, 0, 0]
+    kit = [[f, "A", "A", tam] for f in range(3)]
+    kit += [[f, "A", "B", background] for f in range(3, 6)]
+    assert split(piece, "8", [], kit, 3, "A", MODEL) == (set(), [])

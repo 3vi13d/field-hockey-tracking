@@ -5,9 +5,8 @@ wg.begin_run(_wg_os.path.abspath(_wg_os.getcwd()), 'name_drop_kit')
 """Name-drop kit check: v6.8 single-digit names, with team confirmation from the per-game shirt and sock lookup.
 Reads the offline signal cache instead of reloading tracks and recomputing overlaps.
 """
-import gc, json, os, pickle, time
+import gc, json, math, os, pickle, statistics, sys, time
 from collections import defaultdict
-import sys
 sys.path.insert(0, 'v6_6')
 from single_digit import label_of
 
@@ -32,11 +31,67 @@ def unsupported_frames(piece, digit, reads):
             blocked.update(part)
     return blocked
 
-def kit_split_frames(piece, digit, reads, frame_kit, n, required):
-    """Split a piece where either kit band stays opposition for n observed frames."""
+def appearance_changed(before, current, model):
+    """Compare three body regions against the learned separation of the two kits."""
+    distance = 0.0
+    separation = 0.0
+    used = 0
+    for offset, name in ((0, 'shirt'), (3, 'shirt'), (6, 'sock')):
+        vectors = []
+        for observations in (before, current):
+            vector = []
+            for c in range(3):
+                values = [o[3][offset + c] for o in observations
+                          if o[3][offset + c] is not None and math.isfinite(o[3][offset + c])]
+                if not values:
+                    break
+                vector.append(statistics.median(values))
+            vectors.append(vector)
+        if any(len(v) != 3 for v in vectors):
+            continue
+        part = model[name]
+        sd = part['sd']
+        centres = part['centres']
+        # The middle region has no separate model; use the shirt model's scale.
+        if len(centres) < 2:
+            raise ValueError('kit model must contain two team centres')
+        i = 0
+        j = next((k for k in range(1, len(centres)) if part['team'][k] != part['team'][i]), 1)
+        distance += sum(((vectors[1][c] - vectors[0][c]) / sd[c]) ** 2 for c in range(3))
+        separation += sum((centres[j][c] - centres[i][c]) ** 2 for c in range(3))
+        used += 1
+    # Half the distance between the learned kits is their midpoint.
+    return not used or distance >= 0.25 * separation
+
+
+def kit_split_frames(piece, digit, reads, frame_kit, n, required, model=None):
+    """Split sustained shirt or sock changes confirmed by a change in appearance."""
     bad = set()
+    tam = [o for o in frame_kit if all(v is None or v == required for v in o[1:3])
+           and any(v == required for v in o[1:3])]
     for j in (1, 2):
         run = []
+
+        def finish(end):
+            if len(run) < n:
+                return
+            start = run[0]
+            if model is not None:
+                current = [o for o in frame_kit if start <= o[0] < end]
+                before = [o for o in tam if o[0] < start][-n:]
+                if not before:
+                    before = [o for o in tam if o[0] >= end][:n]
+                if before and not appearance_changed(before, current, model):
+                    return
+            # Include unsampled frames between the last Tam sample and the switch.
+            boundary = int(piece['start'])
+            for o in frame_kit:
+                if o[0] >= start:
+                    break
+                if o[j] == required:
+                    boundary = o[0] + 1
+            bad.update(range(max(int(piece['start']), boundary), end))
+
         for obs in frame_kit:
             value = obs[j]
             if value is None:
@@ -44,11 +99,9 @@ def kit_split_frames(piece, digit, reads, frame_kit, n, required):
             if value != required:
                 run.append(obs[0])
             else:
-                if len(run) >= n:
-                    bad.update(range(run[0], obs[0]))
+                finish(obs[0])
                 run = []
-        if len(run) >= n:
-            bad.update(range(run[0], int(piece['end']) + 1))
+        finish(int(piece['end']) + 1)
     if not bad:
         return set(), []
     parts = []
@@ -100,7 +153,13 @@ def _run():
     with open(os.environ['FHT_NAME_KIT_CONFIG']) as f:
         config = json.load(f)
     lookup_path = os.path.join(os.path.dirname(os.path.abspath(os.environ['FHT_NAME_KIT_CONFIG'])), config['team_lookup'])
-    lookup = json.load(open(lookup_path))['pieces']
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from prepare_name_drop_kit import load_lookup
+    saved_lookup = load_lookup(lookup_path)
+    lookup = saved_lookup['pieces']
+    appearance_model = saved_lookup.get('appearance_model')
+    if appearance_model is None:
+        raise ValueError('team lookup has no appearance model; rebuild it')
     n_switch = config.get('kit_switch_frames')
     if isinstance(n_switch, bool) or not isinstance(n_switch, int) or n_switch < 1:
         raise ValueError('kit_switch_frames must be a positive integer in the game config')
@@ -149,7 +208,7 @@ def _run():
             raise ValueError('team lookup has no per-frame kit data; rebuild it')
         kit_blocked, kit_parts = kit_split_frames(
             piece, digit, reads_by_piece[piece_i], team['frame_kit'],
-            n_switch, required_team)
+            n_switch, required_team, appearance_model)
         blocked = blocked | kit_blocked
         for fi in kit_blocked:
             keyf = (fi, piece['tid'])

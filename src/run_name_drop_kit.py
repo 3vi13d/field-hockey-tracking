@@ -56,6 +56,157 @@ def preserve_kit_splits(wg):
         pickle.dump = initial_pickle
 
 
+def refresh_carry_cache(wg, root, run):
+    """Reuse the saved carry cache and recompute pieces handled by the name-drop stage."""
+    from collections import Counter
+
+    saved = os.path.join(root, "v6_9", "work", "piece_cache.pkl")
+    if not os.path.exists(saved):
+        execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
+        return
+    with open(saved, "rb") as f:
+        cache = pickle.load(f)
+    with open(os.path.join(run, "v6_8_drawn.pkl"), "rb") as f:
+        D = pickle.load(f)
+    if len(cache) != len(D["pieces"]):
+        execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
+        return
+    with open(os.path.join(root, "v6_8", "work", "signal_cache.pkl"), "rb") as f:
+        relevant = pickle.load(f)
+    cache = list(cache)
+    drawn = D["drawn"]
+    for key in relevant:
+        i = int(key)
+        piece = D["pieces"][i]
+        counts = Counter()
+        for fi in piece["frames"]:
+            value = drawn.get((fi, piece["tid"]))
+            if value is not None:
+                label = str(value[0] if isinstance(value, tuple) else value)
+                if label:
+                    counts[label] += 1
+        name = max(counts, key=counts.get) if counts else None
+        if name != cache[i]["name"]:
+            cache[i] = dict(cache[i], name=name)
+    wg.dump_pickle(cache, os.path.join(run, "piece_cache.pkl"), protocol=pickle.HIGHEST_PROTOCOL)
+
+
+@contextmanager
+def inline_kit_data(wg, root, run, config):
+    """Build the kit lookup inside the chain and share its inputs with later stages."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import builtins
+    import io
+    import numpy as np
+    import prepare_name_drop_kit as prep
+
+    inline = "team_lookup" not in config
+    if not inline:
+        yield config
+        return
+
+    resolve = lambda x: os.path.abspath(x if os.path.isabs(x) else os.path.join(root, x))
+    bands_path = resolve(config["bands"])
+    model_path = resolve(config["cluster_model"])
+    old_dump = wg.dump_pickle
+    old_load = pickle.load
+    old_np = np.load
+    old_open = builtins.open
+    memory = {}
+    inputs = {}
+
+    class Bands(dict):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def close(self):
+            pass
+
+    def dump(obj, path, overwrite=None, protocol=pickle.DEFAULT_PROTOCOL):
+        result = old_dump(obj, path, overwrite=overwrite, protocol=protocol)
+        if os.path.basename(str(path)) == "piece_cache.pkl":
+            memory[os.path.abspath(path)] = obj
+        return result
+
+    def load(file, *args, **kwargs):
+        name = getattr(file, "name", None)
+        if isinstance(name, (str, os.PathLike)):
+            key = os.path.abspath(name)
+            if key in memory:
+                file.close()
+                return memory[key]
+        return old_load(file, *args, **kwargs)
+
+    def np_load(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.path.abspath(path) == bands_path and not args and not kwargs:
+            if "rows" not in inputs:
+                with old_np(path) as z:
+                    inputs["rows"] = z["rows"]
+            return Bands(rows=inputs["rows"])
+        return old_np(path, *args, **kwargs)
+
+    def open_shared(path, mode="r", *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and mode in ("r", "rt") and os.path.abspath(path) == model_path:
+            if "model_text" not in inputs:
+                with old_open(path, "r") as f:
+                    inputs["model_text"] = f.read()
+            f = io.StringIO(inputs["model_text"])
+            return f
+        return old_open(path, mode, *args, **kwargs)
+
+    runtime = dict(config)
+    runtime["team_lookup"] = os.path.join(run, "team_lookup_inline.pkl")
+    runtime["piece_cache"] = os.path.join(run, "piece_cache.pkl")
+    original_config = os.environ.get("FHT_NAME_KIT_CONFIG")
+
+    # Save only the small configuration; the lookup itself stays in memory.
+    cfg_path = os.path.join(run, "name_drop_runtime_config.json")
+    wg.dump_json(runtime, cfg_path)
+    os.environ["FHT_NAME_KIT_CONFIG"] = cfg_path
+
+    state = {"built": False}
+
+    def load_and_capture(obj, path, overwrite=None, protocol=pickle.DEFAULT_PROTOCOL):
+        result = dump(obj, path, overwrite=overwrite, protocol=protocol)
+        if os.path.basename(str(path)) == "v6_1k_drawn.pkl":
+            with np_load(bands_path) as z:
+                rows = z["rows"]
+            with open_shared(model_path) as f:
+                model = json.load(f)
+            model = inputs.setdefault("model", model)
+            with old_open(os.path.join(root, "v6_8", "work", "signal_cache.pkl"), "rb") as f:
+                signal = old_load(f)
+            relevant = {int(k) for k in signal}
+            pieces = prep.build_team_lookup(obj, rows, model, config, relevant)
+            path_lookup = runtime["team_lookup"]
+            prep.SHARED.update(lookup_path=os.path.abspath(path_lookup),
+                               lookup=dict(pieces=pieces, appearance_model=model))
+            state["built"] = True
+        return result
+
+    wg.dump_pickle = load_and_capture
+    pickle.load = load
+    np.load = np_load
+    builtins.open = open_shared
+    try:
+        yield runtime
+    finally:
+        wg.dump_pickle = old_dump
+        pickle.load = old_load
+        np.load = old_np
+        builtins.open = old_open
+        prep.SHARED.clear()
+        if original_config is None:
+            os.environ.pop("FHT_NAME_KIT_CONFIG", None)
+        else:
+            os.environ["FHT_NAME_KIT_CONFIG"] = original_config
+
+
 def execute(path, argv=None):
     sys.argv = [str(path)] + [str(x) for x in (argv or [])]
     runpy.run_path(str(path), run_name="__main__")
@@ -82,26 +233,29 @@ def main():
     base = p(pipe["kit_gate_data"])
 
     t0 = time.perf_counter()
-    execute(p(pipe.get("build_v6_1k", "v6_1k/build_v6_1k.py")))
-    with preserve_kit_splits(wg):
-        execute(os.path.join(here, "clean_single_digit_name_kit.py"))
-        carry = p("v6_9/carry_over.py")
-        with open(carry) as f:
-            source = f.read()
-        old = "pickle.load(open('v6_9/work/piece_cache.pkl', 'rb'))"
-        if source.count(old) != 1:
-            raise ValueError("unexpected carry-over source")
-        source = source.replace(old, "pickle.load(open(" + repr(p(config["piece_cache"])) + ", 'rb'))")
-        sys.argv = [carry]
-        exec(compile(source, carry, "exec"), {"__name__": "__main__", "__file__": carry})
-        execute(p("v6_14_camera_pan/camera_pan.py"))
-        gate_out = os.path.join(run, game + "_v6_16d_drawn.pkl")
-        execute(p(pipe["kit_gate"]), [
-            os.path.join(base, game + "_bands.npz"), os.path.join(base, game + "_cluster_model.json"),
-            os.path.join(run, "v6_14_drawn.pkl"), game + "_v6_16d_drawn.pkl", game + "_gate_d.json",
-            "--run-dir", run])
-        execute(p(pipe.get("folded_runner", os.path.join(here, "run_dup3sd_b_folded.py"))),
-                [root, game, p(pipe["lost_name_lookup"]), gate_out])
+    with inline_kit_data(wg, root, run, config) as runtime:
+        execute(p(pipe.get("build_v6_1k", "v6_1k/build_v6_1k.py")))
+        with preserve_kit_splits(wg):
+            execute(os.path.join(here, "clean_single_digit_name_kit.py"))
+            if "team_lookup" not in config:
+                refresh_carry_cache(wg, root, run)
+            carry = p("v6_9/carry_over.py")
+            with open(carry) as f:
+                source = f.read()
+            old = "pickle.load(open('v6_9/work/piece_cache.pkl', 'rb'))"
+            if source.count(old) != 1:
+                raise ValueError("unexpected carry-over source")
+            source = source.replace(old, "pickle.load(open(" + repr(p(runtime["piece_cache"])) + ", 'rb'))")
+            sys.argv = [carry]
+            exec(compile(source, carry, "exec"), {"__name__": "__main__", "__file__": carry})
+            execute(p("v6_14_camera_pan/camera_pan.py"))
+            gate_out = os.path.join(run, game + "_v6_16d_drawn.pkl")
+            execute(p(pipe["kit_gate"]), [
+                os.path.join(base, game + "_bands.npz"), os.path.join(base, game + "_cluster_model.json"),
+                os.path.join(run, "v6_14_drawn.pkl"), game + "_v6_16d_drawn.pkl", game + "_gate_d.json",
+                "--run-dir", run])
+            execute(p(pipe.get("folded_runner", os.path.join(here, "run_dup3sd_b_folded.py"))),
+                    [root, game, p(pipe["lost_name_lookup"]), gate_out])
     print("WALL", time.perf_counter() - t0)
     print("RUN", run)
 

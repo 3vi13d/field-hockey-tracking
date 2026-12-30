@@ -125,6 +125,101 @@ def _drawn_named(v):
     return isinstance(v, tuple) and v and v[0] not in (None, "") and str(v[0]) not in ("A", "B")
 
 
+
+MIN_STRETCH_BOXES = 8
+MIN_AWAY_SHARE = 0.60
+GAP_FRAMES = 15
+SHIRT_AWAY_FRACTION = 0.35
+LOWER_HOME_B = -20.0
+LOWER_HOME_A = 8.0
+
+
+def shirt_clearly_not_home(shirt_a, kit):
+    """Shirt a* is clearly on the away side, not merely not home-blue."""
+    home = float(kit["A"]["shirt_a"])
+    away = float(kit["B"]["shirt_a"])
+    return float(shirt_a) <= away + SHIRT_AWAY_FRACTION * (home - away)
+
+
+def lower_shirt_is_home(mid, kit):
+    """Lower shirt still blue is clear home evidence, even if the sock band is contaminated."""
+    if mid is None:
+        return False
+    mid = np.asarray(mid, float)
+    if mid.size < 3 or not np.isfinite(mid[:3]).all():
+        return False
+    return bool(mid[2] <= LOWER_HOME_B and mid[1] >= LOWER_HOME_A)
+
+
+def sample_quality_ok(row):
+    if row is None:
+        return False
+    if row.shape[0] > 3 and row[3] == 1:
+        return False
+    return bool(np.isfinite(row[4:7]).all() and np.isfinite(row[10:13]).all())
+
+
+def classify_sample(row, kit):
+    """Return 'away', 'home', or 'weak' for one stored band row."""
+    if not sample_quality_ok(row):
+        return "weak"
+    shirt = row[4:7]
+    sock = row[10:13]
+    mid = row[7:10]
+    if socks_are_home(sock[1:3], kit) or lower_shirt_is_home(mid, kit) or shirt_is_home_blue(shirt[1], kit):
+        return "home"
+    if shirt_clearly_not_home(shirt[1], kit) and socks_match_away(sock[1:3], kit):
+        return "away"
+    return "weak"
+
+
+def away_stretches(samples, min_boxes=MIN_STRETCH_BOXES):
+    """Contiguous away stretches. samples: list of (frame, label) in frame order.
+
+    A time gap or clear home evidence breaks a stretch. A stretch is kept only
+    when it has at least min_boxes clear away samples and clear away readings
+    are most of its sampled frames.
+    """
+    kept = []
+    segments = []
+    cur = []
+    prev = None
+    for fi, label in samples:
+        if prev is not None and fi - prev > GAP_FRAMES:
+            if cur:
+                segments.append(cur)
+            cur = []
+        cur.append((fi, label))
+        prev = fi
+    if cur:
+        segments.append(cur)
+    for seg in segments:
+        pieces = []
+        piece = []
+        for fi, label in seg:
+            if label == "home":
+                if piece:
+                    pieces.append(piece)
+                    piece = []
+            else:
+                piece.append((fi, label))
+        if piece:
+            pieces.append(piece)
+        for piece in pieces:
+            away_n = sum(1 for _, lab in piece if lab == "away")
+            sampled = sum(1 for _, lab in piece if lab in ("away", "weak"))
+            if away_n < min_boxes:
+                continue
+            if sampled and away_n / sampled < MIN_AWAY_SHARE:
+                continue
+            kept.append((piece[0][0], piece[-1][0]))
+    return kept
+
+
+def _in_stretch(fi, stretches):
+    return any(a <= fi <= b for a, b in stretches)
+
+
 def apply(T, D, rows):
     """Move matching team A boxes to team B and drop their Tam names. Returns a report."""
     kit = learn_kit_colours(rows)
@@ -134,15 +229,33 @@ def apply(T, D, rows):
     index = _index(rows)
     drawn = D.get("drawn") if isinstance(D, dict) else None
     tracks = set()
+    by_track = {}
+    for f in T["frames"]:
+        fi = f["win_frame"]
+        for t in f["tracks"]:
+            by_track.setdefault(t["track_id"], []).append((fi, t))
+    stretches_of = {}
+    for tid, items in by_track.items():
+        items.sort(key=lambda x: x[0])
+        samples = []
+        for fi, t in items:
+            if t.get("team") != "A" or _role(t) in ("umpire", "gk", "other", "staff"):
+                samples.append((fi, "home"))
+                continue
+            samples.append((fi, classify_sample(index.get((fi, tid)), kit)))
+        stretches_of[tid] = away_stretches(samples)
     for f in T["frames"]:
         fi = f["win_frame"]
         for t in f["tracks"]:
             if t.get("team") != "A":
                 continue
-            r = index.get((fi, t["track_id"]))
-            if r is None:
+            if _role(t) in ("umpire", "gk", "other", "staff"):
                 continue
-            if not box_moves_to_away("A", _role(t), r[4:7], r[10:13], kit):
+            tid = t["track_id"]
+            if not _in_stretch(fi, stretches_of.get(tid, [])):
+                continue
+            label = classify_sample(index.get((fi, tid)), kit)
+            if label == "home":
                 continue
             t["team"] = "B"
             t["away_sock_demoted"] = True
@@ -158,25 +271,34 @@ def apply(T, D, rows):
 
 
 def violations(T, D, rows):
-    """Final team A or named boxes whose shirt is not home-blue and whose socks match the away socks."""
+    """Boxes inside a kept away stretch that are still team A or still named."""
     kit = learn_kit_colours(rows)
     bad = []
     if kit is None or not away_socks_are_distinct(kit):
         return bad
     index = _index(rows)
     drawn = D.get("drawn") if isinstance(D, dict) else {}
+    by_track = {}
+    for f in T["frames"]:
+        fi = f["win_frame"]
+        for t in f["tracks"]:
+            by_track.setdefault(t["track_id"], []).append((fi, t))
+    stretches_of = {}
+    for tid, items in by_track.items():
+        items.sort(key=lambda x: x[0])
+        samples = [(fi, classify_sample(index.get((fi, tid)), kit)) for fi, t in items]
+        stretches_of[tid] = away_stretches(samples)
     for f in T["frames"]:
         fi = f["win_frame"]
         for t in f["tracks"]:
             if t.get("staff") or t.get("team") in ("umpire", "gk"):
                 continue
-            named = bool(t.get("roster_profile")) or _drawn_named(drawn.get((fi, t["track_id"])))
-            if t.get("team") != "A" and not named:
+            tid = t["track_id"]
+            if not _in_stretch(fi, stretches_of.get(tid, [])):
                 continue
-            r = index.get((fi, t["track_id"]))
-            if r is None:
+            if classify_sample(index.get((fi, tid)), kit) == "home":
                 continue
-            # Judge the kit, not the current team label, so a named B box still fails.
-            if box_moves_to_away("A", _role(t) if t.get("team") == "A" else "B", r[4:7], r[10:13], kit):
-                bad.append((fi, int(t["track_id"]), t.get("team"), named))
+            named = bool(t.get("roster_profile")) or _drawn_named(drawn.get((fi, tid)))
+            if t.get("team") == "A" or named:
+                bad.append((fi, int(tid), t.get("team"), named))
     return bad

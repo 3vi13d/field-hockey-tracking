@@ -47,37 +47,70 @@ class AwaySockTeamTest(unittest.TestCase):
         self.assertTrue(ast.shirt_is_home_blue(11, self.kit))
 
     def test_mixed_track_keeps_blue_stretch(self):
-        white, wrow = box(1610, 787, "A", (119, 3, -6), (145, 36, 0), name="13")
-        blue, brow = box(1842, 787, "A", (141, 7, -1), (131, 6, -31), name="13")
-        T = dict(frames=[
-            dict(win_frame=1610, tracks=[white]),
-            dict(win_frame=1842, tracks=[blue]),
-        ])
-        D = dict(drawn={(1610, 787): ("13", "piece_confirmed"), (1842, 787): ("13", "piece_confirmed")})
-        rows = np.vstack([band_rows(), np.asarray([wrow, brow], float)])
-        rep = ast.apply(T, D, rows)
-        self.assertEqual(white["team"], "B")
-        self.assertIsNone(white.get("roster_profile"))
-        self.assertIsNone(D["drawn"][(1610, 787)])
+        frames = []
+        rows = [band_rows()]
+        drawn = {}
+        whites = []
+        for fi in range(1610, 1622):
+            white, wrow = box(fi, 787, "A", (119, 3, -6), (145, 36, 0), name="13")
+            whites.append(white)
+            frames.append(dict(win_frame=fi, tracks=[white]))
+            rows.append(np.asarray([wrow], float))
+            drawn[(fi, 787)] = ("13", "piece_confirmed")
+        blue, brow = box(1842, 787, "A", (141, 11, -16), (131, 6, -31), name="13")
+        frames.append(dict(win_frame=1842, tracks=[blue]))
+        rows.append(np.asarray([brow], float))
+        drawn[(1842, 787)] = ("13", "piece_confirmed")
+        T = dict(frames=frames)
+        D = dict(drawn=drawn)
+        rep = ast.apply(T, D, np.vstack(rows))
+        self.assertTrue(all(w["team"] == "B" for w in whites))
+        self.assertTrue(all(w.get("roster_profile") is None for w in whites))
         self.assertEqual(blue["team"], "A")
         self.assertEqual(blue["roster_profile"]["jersey_number"], "13")
         self.assertEqual(D["drawn"][(1842, 787)][0], "13")
-        self.assertEqual(rep["moved_boxes"], 1)
+        self.assertEqual(rep["moved_boxes"], len(whites))
+
+    def test_isolated_away_reading_inside_blue_track_stays_a(self):
+        frames = []
+        rows = [band_rows()]
+        boxes = []
+        for fi in range(100, 120):
+            if fi in (108, 109, 110):
+                t, row = box(fi, 4, "A", (144, 5, 13), (171, 9, 1), name="2")
+            else:
+                t, row = box(fi, 4, "A", (140, 11, -16), (129, 5, -18), name="2")
+            boxes.append(t)
+            frames.append(dict(win_frame=fi, tracks=[t]))
+            rows.append(np.asarray([row], float))
+        T = dict(frames=frames)
+        D = dict(drawn={(fi, 4): ("2", "piece_confirmed") for fi in range(100, 120)})
+        rep = ast.apply(T, D, np.vstack(rows))
+        self.assertTrue(all(t["team"] == "A" for t in boxes))
+        self.assertTrue(all(t["roster_profile"]["jersey_number"] == "2" for t in boxes))
+        self.assertEqual(rep["moved_boxes"], 0)
 
     def test_umpire_and_goalkeeper_stay(self):
         self.assertFalse(ast.box_moves_to_away("A", "umpire", (141, 3, -10), (78, 25, 0), self.kit))
         self.assertFalse(ast.box_moves_to_away("A", "gk", (141, 3, -10), (78, 25, 0), self.kit))
 
     def test_guard_flags_team_a_or_named_away_kit(self):
-        bad, brow = box(10530, 1549, "A", (145, 3, -11), (79, 27, 0), name="13")
-        ok, orow = box(10530, 282, "B", (238, 2, 5), (160, 23.5, 8))
-        T = dict(frames=[dict(win_frame=10530, tracks=[bad, ok])])
-        D = dict(drawn={(10530, 1549): ("13", "piece_confirmed")})
-        rows = np.vstack([band_rows(), np.asarray([brow, orow], float)])
-        hits = ast.violations(T, D, rows)
-        self.assertEqual([(h[0], h[1]) for h in hits], [(10530, 1549)])
-        ast.apply(T, D, rows)
-        self.assertEqual(ast.violations(T, D, rows), [])
+        frames = []
+        rows = [band_rows()]
+        drawn = {}
+        for fi in range(10520, 10532):
+            bad, brow = box(fi, 1549, "A", (145, 3, -11), (79, 27, 0), name="13")
+            ok, orow = box(fi, 282, "B", (238, 2, 5), (160, 23.5, 8))
+            frames.append(dict(win_frame=fi, tracks=[bad, ok]))
+            rows.append(np.asarray([brow, orow], float))
+            drawn[(fi, 1549)] = ("13", "piece_confirmed")
+        T = dict(frames=frames)
+        D = dict(drawn=drawn)
+        hits = ast.violations(T, D, np.vstack(rows))
+        self.assertTrue(hits)
+        self.assertTrue(all(h[1] == 1549 for h in hits))
+        ast.apply(T, D, np.vstack(rows))
+        self.assertEqual(ast.violations(T, D, np.vstack(rows)), [])
 
 
 if __name__ == "__main__":

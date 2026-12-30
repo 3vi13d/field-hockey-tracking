@@ -17,6 +17,7 @@ import os
 import pickle
 import sys
 from collections import Counter, defaultdict
+from operator import itemgetter
 
 import numpy as np
 
@@ -311,11 +312,15 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
                 corrected.add((fi, tid))
 
     held = defaultdict(dict)
+    duplicate_holders = defaultdict(list)
     pnames_map = defaultdict(set)
     for (fi, tid), v in drawn.items():
         if v is not None:
             nm = label_of(v)
-            held[fi][nm] = tid
+            h = held[fi]
+            if nm in h:
+                duplicate_holders[fi].append((nm, h[nm]))
+            h[nm] = tid
             pi = piece_of.get((tid, fi))
             if pi is not None:
                 pnames_map[pi].add(nm)
@@ -338,6 +343,20 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
         kitrows = Series(bands[:, 0].astype(int), bands[:, 1].astype(int), bands[:, 4:13].astype(float))
     kit_cache = {}
 
+    kit_models = {}
+
+    def kit_team(x, key):
+        part = kit_models.get(key)
+        if part is None:
+            part = model[key]
+            part = kit_models[key] = (*(np.asarray(part[k], float) for k in ("mu", "sd", "centres")),
+                                     np.array(part["team"]))
+        mu, sd, C, teams = part
+        if np.isnan(x).any():
+            return None
+        z = (x - mu) / sd
+        return teams[((z - C) ** 2).sum(1).argmin()]
+
     def home_kit(p):
         if p not in kit_cache:
             pc = pieces[p]
@@ -345,7 +364,7 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
             ok = False
             if len(r):
                 m = nanmedian(r)
-                ok = team_labels(m[0:3], model["shirt"])[0] == team and team_labels(m[6:9], model["sock"])[0] == team
+                ok = kit_team(m[0:3], "shirt") == team and kit_team(m[6:9], "sock") == team
             kit_cache[p] = ok
         return kit_cache[p]
 
@@ -920,12 +939,33 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
     # followed on the same track by a confirmed name takes that name when the same player left at the
     # same edge within a camera-pan window, the piece looks more like that player than like the track's
     # earlier identity, no read conflicts, and the name is not already drawn in those frames.
-    frame_w = frame_h = 0.0
-    for fr in tracks["frames"]:
-        for t in fr["tracks"]:
-            bb = t["bbox"]
-            frame_w = max(frame_w, bb[2])
-            frame_h = max(frame_h, bb[3])
+    # Find pieces that start after a gap before looking at any labels.
+    candidates = []
+    for tid, ids in by_tid.items():
+        if len(ids) < 2:
+            continue
+        bx = boxes.get(tid)
+        if not bx:
+            continue
+        for a, b in zip(ids, ids[1:]):
+            fa, fb = visible.get(a), visible.get(b)
+            if not fa or not fb or fb[0] - fa[-1] > 3:
+                continue
+            start = fa[0]
+            if any(f in bx for f in range(start - GAP_BREAK, start)):
+                continue
+            # Reuse the piece-name index to skip following pieces without any name.
+            if not pnames_map.get(b):
+                continue
+            candidates.append((tid, ids, a, b, fa, fb))
+
+    edge_reentry_frames = 0
+    if candidates:
+        # Infer the frame extent over all tracks, including other teams.
+        boxes_all = [t["bbox"] for fr in tracks["frames"] for t in fr["tracks"]]
+        frame_w = max(0.0, max(map(itemgetter(2), boxes_all), default=0.0))
+        frame_h = max(0.0, max(map(itemgetter(3), boxes_all), default=0.0))
+        del boxes_all
 
     def frame_edges(bb):
         e = set()
@@ -940,80 +980,90 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
         return e
 
     pan_window = int(round(PAN_WINDOW_S * fps))
-    edge_exits = []
-    for xtid, bx in boxes.items():
-        fs_x = sorted(bx)
-        for k, f in enumerate(fs_x):
-            nm = label_of(drawn.get((f, xtid)))
-            if nm is None:
-                continue
-            if k + 1 < len(fs_x) and fs_x[k + 1] - f <= GAP_BREAK:
-                continue
-            e = frame_edges(bx[f])
-            if e:
-                edge_exits.append((f, xtid, nm, e))
+    exit_index = None
+    for tid, ids, a, b, fa, fb in candidates:
+        entry = frame_edges(boxes[tid][fa[0]])
+        if not entry:
+            continue
+        fa_labels = [label_of(drawn.get((f, tid))) for f in fa]
+        if fa_labels.count(None) < 0.8 * len(fa):
+            continue
+        lb = Counter(label_of(drawn.get((f, tid))) for f in fb)
+        names = [n for n in lb if n is not None]
+        if len(names) != 1 or lb[names[0]] < 0.5 * len(fb):
+            continue
+        name = names[0]
+        # Players re-entering at a frame edge can give mixed kit-colour readings. The unnamed
+        # piece runs straight into the confirmed piece, so that piece's kit also counts.
+        if name not in sigs or not (home_kit(a) or home_kit(b)):
+            continue
+        start = fa[0]
+        if exit_index is None:
+            # Index exits once by edge and name, before this step adds any names.
+            # Reuse held and limit the scan to each relevant name's preceding pan windows.
+            exit_index = defaultdict(list)
+            wanted = defaultdict(set)
+            for ctid, _, _, cb, cfa, _ in candidates:
+                if frame_edges(boxes[ctid][cfa[0]]):
+                    window = range(cfa[0] - pan_window, cfa[0])
+                    for cn in pnames_map[cb]:
+                        wanted[cn].update(window)
+            for cn, frames in wanted.items():
+                for f in frames:
+                    h = held.get(f)
+                    if not h:
+                        continue
+                    xtid = h.get(cn)
+                    if xtid is None:
+                        continue
+                    holders = (xtid,)
+                    if f in duplicate_holders:
+                        holders += tuple(t for n, t in duplicate_holders[f] if n == cn)
+                    for xtid in holders:
+                        bx = boxes.get(xtid)
+                        if not bx or f not in bx:
+                            continue
+                        e = frame_edges(bx[f])
+                        if e and not any(g in bx for g in range(f + 1, f + GAP_BREAK + 1)):
+                            for edge in e:
+                                exit_index[(edge, cn)].append((f, xtid))
 
-    edge_reentry_frames = 0
-    for tid, ids in by_tid.items():
-        for a, b in zip(ids, ids[1:]):
-            fa, fb = visible.get(a), visible.get(b)
-            if not fa or not fb or fb[0] - fa[-1] > 3:
-                continue
-            la = Counter(label_of(drawn.get((f, tid))) for f in fa)
-            if la.get(None, 0) < 0.8 * len(fa):
-                continue
-            lb = Counter(label_of(drawn.get((f, tid))) for f in fb)
-            names = [n for n in lb if n is not None]
-            if len(names) != 1 or lb[names[0]] < 0.5 * len(fb):
-                continue
-            name = names[0]
-            # Players re-entering at a frame edge can give mixed kit-colour readings. The unnamed
-            # piece runs straight into the confirmed piece, so that piece's kit also counts.
-            if name not in sigs or not (home_kit(a) or home_kit(b)):
-                continue
-            start = fa[0]
-            entry = frame_edges(boxes[tid][start])
-            if not entry:
-                continue
-            before = [f for f in boxes[tid] if f < start]
-            if before and start - max(before) <= GAP_BREAK:
-                continue
-            exits = [x for x in edge_exits if x[2] == name and x[1] != tid and x[3] & entry
-                     and 0 < start - x[0] <= pan_window]
-            if not exits:
-                log["rejected"]["edge re-entry without a same-name exit at that edge"] += 1
-                continue
-            if any(name in held.get(f, ()) for f in fa):
-                log["rejected"]["edge re-entry name already drawn"] += 1
-                continue
-            if reads.conflict(tid, fa[0], fa[-1], name):
-                log["rejected"]["edge re-entry with conflicting read"] += 1
-                continue
-            # The track's earlier identity: the nearest earlier named piece on the same track.
-            k = ids.index(a)
-            earlier = None
-            for p in reversed(ids[:k]):
-                pn = Counter(label_of(drawn.get((f, tid))) for f in visible.get(p, ()))
-                pn.pop(None, None)
-                if pn:
-                    earlier = pn.most_common(1)[0][0]
-                    break
-            if earlier is None or earlier == name or earlier not in sigs:
-                log["rejected"]["edge re-entry without an earlier different identity"] += 1
-                continue
-            v = app.vector(tid, fa[0], fa[-1])
-            d_name = distance(v, sigs[name], amodel)
-            d_earlier = distance(v, sigs[earlier], amodel)
-            if not (math.isfinite(d_name) and d_name < d_earlier):
-                log["rejected"]["edge re-entry looks like the earlier identity"] += 1
-                continue
-            target = [f for f in fa if (f, tid) not in drawn]
-            n = put(tid, target, name, source=BACKFILL_SOURCE)
-            if n:
-                edge_reentry_frames += n
-                backfill_events.append(dict(kind="edge_reentry", tid=tid, name=name, earlier=earlier,
-                                            start=target[0], end=target[-1], frames=n,
-                                            exit=max(x[0] for x in exits)))
+        exits = [f for edge in entry for f, xtid in exit_index.get((edge, name), ())
+                 if xtid != tid and 0 < start - f <= pan_window]
+        if not exits:
+            log["rejected"]["edge re-entry without a same-name exit at that edge"] += 1
+            continue
+        if any(name in held.get(f, ()) for f in fa):
+            log["rejected"]["edge re-entry name already drawn"] += 1
+            continue
+        if reads.conflict(tid, fa[0], fa[-1], name):
+            log["rejected"]["edge re-entry with conflicting read"] += 1
+            continue
+        # The track's earlier identity: the nearest earlier named piece on the same track.
+        k = ids.index(a)
+        earlier = None
+        for p in reversed(ids[:k]):
+            pn = Counter(label_of(drawn.get((f, tid))) for f in visible.get(p, ()))
+            pn.pop(None, None)
+            if pn:
+                earlier = pn.most_common(1)[0][0]
+                break
+        if earlier is None or earlier == name or earlier not in sigs:
+            log["rejected"]["edge re-entry without an earlier different identity"] += 1
+            continue
+        v = app.vector(tid, fa[0], fa[-1])
+        d_name = distance(v, sigs[name], amodel)
+        d_earlier = distance(v, sigs[earlier], amodel)
+        if not (math.isfinite(d_name) and d_name < d_earlier):
+            log["rejected"]["edge re-entry looks like the earlier identity"] += 1
+            continue
+        target = [f for f in fa if (f, tid) not in drawn]
+        n = put(tid, target, name, source=BACKFILL_SOURCE)
+        if n:
+            edge_reentry_frames += n
+            backfill_events.append(dict(kind="edge_reentry", tid=tid, name=name, earlier=earlier,
+                                        start=target[0], end=target[-1], frames=n,
+                                        exit=max(exits)))
     log["backfill"]["edge_reentry_frames"] = edge_reentry_frames
     log["backfill"]["total_added"] += edge_reentry_frames
 

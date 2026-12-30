@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kit_team_restore as ktr
 import team_kit_seed as tks
 import name_conservation as nc
+import rescue_role_prior as rrp
 import rules_layer as rl
 import umpire_kit as uk
 import drawn_names_to_tracks as dnt
@@ -110,9 +111,12 @@ def main(argv=None):
         with ThreadPoolExecutor(1) as loader:
             # Read the conservation inputs while the tracks load.
             loading = loader.submit(nc.load_chain, root, ra.drawn, ra.homography)
+            extra_loading = loader.submit(rrp.load_extra, root, ra.drawn, ra.homography)
             T = json.load(open(ra.tracks))
             D = pickle.load(open(ra.drawn, 'rb'))
+            D_base = D
             loaded = loading.result()
+            rrp_extra = extra_loading.result()
         with ThreadPoolExecutor(1) as pool:
             # The rules layer rarely moves the existing umpire boxes, so decode them ahead of time.
             req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(umpire_groups(T)).items()}
@@ -124,6 +128,7 @@ def main(argv=None):
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
+        D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra)
         import duplicate_box_suppress as dbs
         dup_rep = dbs.suppress(T3, D3)
         # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
@@ -142,6 +147,7 @@ def main(argv=None):
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
+        wg.dump_json(rrp_rep, os.path.join(udir, 'rescue_role_prior.json'), indent=1)
         wg.dump_json(dup_rep, os.path.join(udir, 'duplicate_box_suppress.json'), indent=1)
         wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)
         if seed is not None:

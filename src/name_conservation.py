@@ -308,9 +308,14 @@ def conserve(D, base, kit_report, tracks, inputs):
                 corrected.add((fi, tid))
 
     held = defaultdict(dict)
+    pnames_map = defaultdict(set)
     for (fi, tid), v in drawn.items():
         if v is not None:
-            held[fi][label_of(v)] = tid
+            nm = label_of(v)
+            held[fi][nm] = tid
+            pi = piece_of.get((tid, fi))
+            if pi is not None:
+                pnames_map[pi].add(nm)
 
     pre = inputs.get("prepared")
     pfi, ptid, axy, pkey, pxy = pre["pitch"] if pre else pitch_index(inputs["pitch"])
@@ -375,6 +380,9 @@ def conserve(D, base, kit_report, tracks, inputs):
                 continue
             drawn[key] = (name, source)
             held[fi][name] = tid
+            pi = piece_of.get((tid, fi))
+            if pi is not None:
+                pnames_map[pi].add(name)
             n += 1
         return n
 
@@ -501,21 +509,24 @@ def conserve(D, base, kit_report, tracks, inputs):
         d = np.hypot(fxy[a:b, 0] - p0[0], fxy[a:b, 1] - p0[1])
         return sum(1 for t in ftid[a:b][d <= 3.0].tolist() if t != tid and fi in boxes.get(t, ()))
 
+    _empty = set()
     def piece_names(i):
-        tid = pieces[i]["tid"]
-        return {label_of(drawn.get((f, tid))) for f in pieces[i]["frames"]} - {None}
+        return pnames_map.get(i, _empty)
 
     # 3a. Within-piece backfill (#25): once a piece has a confirmed name, fill earlier unnamed frames
     # of that same unbroken piece (never overwriting an existing name, never crossing a teammate swap).
     backfill_within = 0
     backfill_backward = 0
     backfill_events = []
-    for i, fs in visible.items():
-        pc = pieces[i]
-        tid = pc["tid"]
-        names = piece_names(i)
+    for i in list(pnames_map):
+        fs = visible.get(i)
+        if not fs:
+            continue
+        names = pnames_map[i]
         if len(names) != 1:
             continue
+        pc = pieces[i]
+        tid = pc["tid"]
         name = next(iter(names))
         if not home_kit(i):
             continue
@@ -570,6 +581,8 @@ def conserve(D, base, kit_report, tracks, inputs):
     def losses(only):
         out = []
         for i in only:
+            if i not in pnames_map:
+                continue
             fs = visible[i]
             tid = pieces[i]["tid"]
             if len(fs) < MIN_SOURCE:
@@ -799,13 +812,14 @@ def conserve(D, base, kit_report, tracks, inputs):
     # unnamed same-team piece ended, carry the name backward onto that preceding piece.
     ends = sorted((fs[-1], i) for i, fs in visible.items() if len(fs) >= MIN_SAMPLES * 2)
     end_frames = [e for e, _ in ends]
-    for j, fs_j in visible.items():
-        dst = pieces[j]["tid"]
-        if len(fs_j) < MIN_SOURCE:
+    for j in list(pnames_map):
+        fs_j = visible.get(j)
+        if not fs_j or len(fs_j) < MIN_SOURCE:
             continue
-        pnames = piece_names(j)
+        pnames = pnames_map[j]
         if len(pnames) != 1:
             continue
+        dst = pieces[j]["tid"]
         name = next(iter(pnames))
         first = fs_j[0]
         if label_of(drawn.get((first, dst))) != name or name not in sigs:

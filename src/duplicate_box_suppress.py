@@ -54,39 +54,41 @@ def suppress(T, D, team="A"):
     drawn_get = drawn.get
     frames = T["frames"]
 
-    # Pass 1: collect active Team-A records per track_id (minimal per-box work).
-    track_recs = defaultdict(list)
+    # Pass 1: collect active Team-A frame indices & box dicts in parallel lists (no tuple allocs).
+    track_fis = defaultdict(list)
+    track_ts = defaultdict(list)
     frame_map = {}
     for fr in frames:
         fi = fr["win_frame"]
-        frame_map[fi] = fr["tracks"]
-        for t in fr["tracks"]:
+        ts = fr["tracks"]
+        frame_map[fi] = ts
+        for t in ts:
             if t.get("team") == team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF:
-                track_recs[t["track_id"]].append((fi, t))
+                tid = t["track_id"]
+                track_fis[tid].append(fi)
+                track_ts[tid].append(t)
 
-    # Find short unnamed candidate segments and the small set of frames they touch.
+    # Identify short unnamed candidate segments (index slices into track_fis/track_ts).
     cand_segs = []
     needed_frames = set()
-    for tid, recs in track_recs.items():
-        segs = []
-        for r in recs:
-            if segs and r[0] - segs[-1][-1][0] <= 15:
-                segs[-1].append(r)
-            else:
-                segs.append([r])
-        for seg in segs:
-            if len(seg) > MAX_SEG_FRAMES:
-                continue
-            unnamed = True
-            for fi, t in seg:
-                if _label_of(drawn_get((fi, tid))) is not None or _shown_number(t) is not None:
-                    unnamed = False
-                    break
-            if not unnamed:
-                continue
-            cand_segs.append((tid, seg))
-            for fi, _ in seg:
-                needed_frames.add(fi)
+    for tid, fis in track_fis.items():
+        n = len(fis)
+        ts = track_ts[tid]
+        i = 0
+        while i < n:
+            j = i + 1
+            while j < n and fis[j] - fis[j - 1] <= 15:
+                j += 1
+            if j - i <= MAX_SEG_FRAMES:
+                unnamed = True
+                for k in range(i, j):
+                    if _label_of(drawn_get((fis[k], tid))) is not None or _shown_number(ts[k]) is not None:
+                        unnamed = False
+                        break
+                if unnamed:
+                    cand_segs.append((tid, fis[i:j], ts[i:j]))
+                    needed_frames.update(fis[i:j])
+            i = j
 
     if not cand_segs:
         return dict(suppressed_frames=0, bridged_frames=0, segments=[])
@@ -95,12 +97,12 @@ def suppress(T, D, team="A"):
     by_frame = {}
     held = defaultdict(dict)
     for fi in needed_frames:
-        tracks = frame_map.get(fi)
-        if not tracks:
+        ts = frame_map.get(fi)
+        if not ts:
             continue
         active = []
         h_fi = held[fi]
-        for t in tracks:
+        for t in ts:
             if t.get("team") != team or t.get("staff") or t.get("conf", 1.0) < MIN_CONF:
                 continue
             htid = t["track_id"]
@@ -117,7 +119,7 @@ def suppress(T, D, team="A"):
         c = named_count_cache.get(htid)
         if c is None:
             c = 0
-            for fi, t in track_recs[htid]:
+            for fi, t in zip(track_fis[htid], track_ts[htid]):
                 if _label_of(drawn_get((fi, htid))) is not None or _shown_number(t) is not None:
                     c += 1
             named_count_cache[htid] = c
@@ -127,9 +129,10 @@ def suppress(T, D, team="A"):
     bridged_frames = 0
     segments_rep = []
 
-    for tid, seg in cand_segs:
+    for tid, seg_fis, seg_ts in cand_segs:
+        seg_len = len(seg_fis)
         host_hits = defaultdict(list)
-        for fi, t in seg:
+        for fi, t in zip(seg_fis, seg_ts):
             active = by_frame.get(fi)
             if not active:
                 continue
@@ -148,9 +151,9 @@ def suppress(T, D, team="A"):
         if not host_hits:
             continue
         host_tid, hits = max(host_hits.items(), key=lambda kv: len(kv[1]))
-        if len(hits) < 2 and len(hits) < 0.4 * len(seg):
+        if len(hits) < 2 and len(hits) < 0.4 * seg_len:
             continue
-        if named_count(host_tid) <= len(seg):
+        if named_count(host_tid) <= seg_len:
             continue
         host_names = {h[1] for h in hits}
         if len(host_names) != 1:
@@ -158,13 +161,13 @@ def suppress(T, D, team="A"):
         host_name = next(iter(host_names))
         overlap_fi = {h[0] for h in hits}
 
-        seg_lo, seg_hi = seg[0][0] - MAX_BRIDGE_GAP, seg[-1][0] + MAX_BRIDGE_GAP
-        host_near = {fi: ht for fi, ht in track_recs[host_tid] if seg_lo <= fi <= seg_hi}
+        seg_lo, seg_hi = seg_fis[0] - MAX_BRIDGE_GAP, seg_fis[-1] + MAX_BRIDGE_GAP
+        host_near = {fi: ht for fi, ht in zip(track_fis[host_tid], track_ts[host_tid]) if seg_lo <= fi <= seg_hi}
         host_fis = sorted(host_near)
 
         ok = True
         bridge_list = []
-        for fi, t in seg:
+        for fi, t in zip(seg_fis, seg_ts):
             if fi in overlap_fi:
                 continue
             if fi in host_near:
@@ -187,7 +190,7 @@ def suppress(T, D, team="A"):
             continue
 
         sup_n = 0
-        for fi, t in seg:
+        for fi, t in zip(seg_fis, seg_ts):
             if fi in overlap_fi:
                 t["dup_box_from_conf"] = t.get("conf", 1.0)
                 t["conf"] = 0.0
@@ -205,7 +208,7 @@ def suppress(T, D, team="A"):
         bridged_frames += br_n
         segments_rep.append(dict(
             dup_tid=tid, host_tid=host_tid, name=host_name,
-            start=seg[0][0], end=seg[-1][0],
+            start=seg_fis[0], end=seg_fis[-1],
             suppressed=sup_n, bridged=br_n,
         ))
 

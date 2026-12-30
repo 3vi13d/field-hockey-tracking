@@ -135,9 +135,10 @@ def main(argv=None):
             if 'H_img_to_pitch_yd' in z_shared.files:
                 shared_H = np.array(z_shared['H_img_to_pitch_yd'], copy=True)
                 rrp_extra['H'] = shared_H
-        D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra, nc_ctx=nc_ctx)
+        shared_tracks = {}
+        D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra, nc_ctx=nc_ctx, shared=shared_tracks)
         import duplicate_box_suppress as dbs
-        dup_rep = dbs.suppress(T3, D3)
+        dup_rep = dbs.suppress(T3, D3, shared=shared_tracks)
         # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
         names_rep = dnt.apply(T3, D3, dnt.roster_names(root))
         run = wg.new_run_dir(root, 'rules_umpire')

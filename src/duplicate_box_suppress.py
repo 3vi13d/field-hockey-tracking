@@ -48,25 +48,29 @@ def _shown_number(t):
     return None
 
 
-def suppress(T, D, team="A"):
+def suppress(T, D, team="A", shared=None):
     """Suppress transient duplicate Team-A boxes over named players. Mutates T and D in place."""
     drawn = D["drawn"] if isinstance(D, dict) and "drawn" in D else D
     drawn_get = drawn.get
     frames = T["frames"]
 
     # Pass 1: collect active Team-A frame indices & box dicts in parallel lists (no tuple allocs).
-    track_fis = defaultdict(list)
-    track_ts = defaultdict(list)
-    frame_map = {}
-    for fr in frames:
-        fi = fr["win_frame"]
-        ts = fr["tracks"]
-        frame_map[fi] = ts
-        for t in ts:
-            if t.get("team") == team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF:
-                tid = t["track_id"]
-                track_fis[tid].append(fi)
-                track_ts[tid].append(t)
+    if shared and shared.get("team") == team:
+        # The rescue pass already indexed these final tracks and does not change the boxes.
+        track_fis, track_ts, frame_map = shared["track_fis"], shared["track_ts"], shared["frame_map"]
+    else:
+        track_fis = defaultdict(list)
+        track_ts = defaultdict(list)
+        frame_map = {}
+        for fr in frames:
+            fi = fr["win_frame"]
+            ts = fr["tracks"]
+            frame_map[fi] = ts
+            for t in ts:
+                if t.get("team") == team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF:
+                    tid = t["track_id"]
+                    track_fis[tid].append(fi)
+                    track_ts[tid].append(t)
 
     # Identify short unnamed candidate segments (index slices into track_fis/track_ts).
     cand_segs = []

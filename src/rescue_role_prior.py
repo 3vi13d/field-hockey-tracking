@@ -104,6 +104,36 @@ def load_extra(root, drawn_path, homography_path, shared_homography=False):
     }
 
 
+def _projection(H):
+    """Project foot points, caching each frame's homography as Python numbers."""
+    cache = {}
+    if H is None or not isinstance(H, np.ndarray) or H.dtype != np.float64:
+        return lambda fi, bbox: _img_to_pitch(H, fi, bbox)
+    length = len(H)
+
+    def project(fi, bbox):
+        if fi < 0 or fi >= length:
+            return None
+        if fi in cache:
+            h = cache[fi]
+        else:
+            raw = H[fi]
+            h = None if np.isnan(raw).any() else tuple(map(float, raw.ravel()))
+            cache[fi] = h
+        if h is None:
+            return None
+        x = 0.5 * (bbox[0] + bbox[2])
+        y = bbox[3]
+        z = h[6] * x + h[7] * y + h[8]
+        if abs(z) < 1e-9:
+            return None
+        return (
+            float((h[0] * x + h[1] * y + h[2]) / z),
+            float((h[3] * x + h[4] * y + h[5]) / z),
+        )
+    return project
+
+
 def _img_to_pitch(H, fi, bbox):
     if H is None or fi < 0 or fi >= len(H):
         return None
@@ -119,6 +149,15 @@ def _img_to_pitch(H, fi, bbox):
         float((h[0, 0] * x + h[0, 1] * y + h[0, 2]) / z),
         float((h[1, 0] * x + h[1, 1] * y + h[1, 2]) / z),
     )
+
+
+def _small_median(values):
+    if any(not math.isfinite(v) for v in values):
+        return float(np.median(values))
+    v = sorted(values)
+    n = len(v)
+    mid = n // 2
+    return float(v[mid]) if n % 2 else float((v[mid - 1] + v[mid]) / 2)
 
 
 def _split_runs(flist, drawn, tid, crossing_set=None):
@@ -141,12 +180,13 @@ def _split_runs(flist, drawn, tid, crossing_set=None):
     return runs
 
 
-def _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers):
+def _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers, project=None):
     """Learn soft per-player pitch-zone distribution (med_x, med_y, std_x, std_y) from confident frames."""
     if H is None:
         return {}
     pos_by_player = defaultdict(list)
     confident = frozenset(nc.CONFIDENT)
+    project = project or _projection(H)
     for (fi, tid), v in D_base.items():
         if v is None or (fi % 15) != 0:
             continue
@@ -157,7 +197,7 @@ def _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers):
             continue
         bb = boxes_by_tid.get(tid, {}).get(fi)
         if bb is not None:
-            pt = _img_to_pitch(H, fi, bb)
+            pt = project(fi, bb)
             if pt is not None:
                 pos_by_player[nm].append(pt)
     prior = {}
@@ -173,7 +213,7 @@ def _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers):
     return prior
 
 
-def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
+def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=None):
     wrapped = isinstance(D, dict) and "drawn" in D
     D_map = D["drawn"] if wrapped else D
     D_base = D_base["drawn"] if isinstance(D_base, dict) and "drawn" in D_base else D_base
@@ -206,14 +246,26 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
     crossing_frames = {}
     iou = nc.iou
     get_drawn = D_map.get
+    collect = shared is not None
+    if collect:
+        track_fis, track_ts, frame_map = defaultdict(list), defaultdict(list), {}
+        shared.update(team=req_team, track_fis=track_fis, track_ts=track_ts, frame_map=frame_map)
     for f in tracks["frames"]:
         fi = f["win_frame"]
-        ta = [(t["track_id"], t["bbox"]) for t in f["tracks"]
-              if t.get("team") == req_team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF]
-        if not ta:
+        active = [t for t in f["tracks"]
+                  if t.get("team") == req_team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF]
+        if collect:
+            frame_map[fi] = f["tracks"]
+        if not active:
             continue
+        ta = []
         has_unnamed_read = False
-        for tid, bb in ta:
+        for t in active:
+            tid, bb = t["track_id"], t["bbox"]
+            ta.append((tid, bb))
+            if collect:
+                track_fis[tid].append(fi)
+                track_ts[tid].append(t)
             fm = boxes_by_tid.get(tid)
             if fm is None:
                 fm = boxes_by_tid[tid] = {}
@@ -256,7 +308,8 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
                 piece_of[(tid, fi)] = idx
         sigs, model = nc.learn_signatures(app, D_base, piece_of, pieces)
     sigs = {k: v for k, v in sigs.items() if k not in gk_numbers}
-    role_prior = _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers)
+    project = _projection(H)
+    role_prior = _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers, project)
 
     kit_cache = {}
 
@@ -266,15 +319,44 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
             kit_cache[key] = home_kit_uncached(tid, lo, hi)
         return kit_cache[key]
 
+    kit_models = []
+    for part_name, offset in (("shirt", 0), ("sock", 3)):
+        if part_name == "shirt" or part_name in cmodel:
+            part = cmodel[part_name]
+            mu, sd, centres = (np.asarray(part[k], float) for k in ("mu", "sd", "centres"))
+            teams = np.array(part["team"])
+            kit_models.append((offset, mu.tolist(), sd.tolist(), [c.tolist() for c in centres], teams.tolist(), part))
+
+    def nearest_team(values, model):
+        offset, mu, sd, centres, teams, part = model
+        v = values[offset:offset + 3]
+        if any(math.isnan(float(x)) for x in v):
+            return None
+        z0 = (float(v[0]) - mu[0]) / sd[0]
+        z1 = (float(v[1]) - mu[1]) / sd[1]
+        z2 = (float(v[2]) - mu[2]) / sd[2]
+        best = None
+        best_d = None
+        for c, team in zip(centres, teams):
+            d = (z0 - c[0]) ** 2 + (z1 - c[1]) ** 2 + (z2 - c[2]) ** 2
+            if best_d is None or d < best_d:
+                best, best_d = team, d
+        # Ties and unusual values use the original classifier.
+        if best is None or not math.isfinite(best_d):
+            return nc.team_labels(np.asarray(v, float), part)[0]
+        return best
+
+    kit_columns = [0, 1, 2, 6, 7, 8]
+
     def home_kit_uncached(tid, lo, hi):
         r, _ = kitrows.rows(tid, lo, hi)
         if len(r) < 3:
             return False
-        m = nc.nanmedian(r)
-        if nc.team_labels(m[0:3], cmodel["shirt"])[0] != req_team:
-            return False
-        if "sock" in cmodel and nc.team_labels(m[6:9], cmodel["sock"])[0] != req_team:
-            return False
+        # Only shirt and sock samples are needed for this check.
+        med = nc.nanmedian(r[:, kit_columns]).tolist()
+        for model in kit_models:
+            if nearest_team(med, model) != req_team:
+                return False
         return True
 
     D_out = dict(D_map)
@@ -447,7 +529,7 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
                 is_opening = lo <= ROLE_OPENING_END_FRAME
                 if not is_opening and len(team_a_by_frame[lo]) < ROLE_RESTART_MIN_TEAM_A:
                     continue
-                pts = [_img_to_pitch(H, fi, boxes_by_tid[tid][fi]) for fi in run[:30:5]]
+                pts = [project(fi, boxes_by_tid[tid][fi]) for fi in run[:30:5]]
                 pts = [p for p in pts if p is not None]
                 if len(pts) < 2:
                     continue
@@ -461,8 +543,8 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
                 vec = app.vector(tid, lo, min(hi, lo + 60))
                 if vec is None:
                     continue
-                px = float(np.median([p[0] for p in pts]))
-                py = float(np.median([p[1] for p in pts]))
+                px = _small_median([p[0] for p in pts])
+                py = _small_median([p[1] for p in pts])
                 cands = []
                 run_used = Counter()
                 for fi in run:

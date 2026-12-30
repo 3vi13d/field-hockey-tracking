@@ -32,7 +32,7 @@ class KnownFailures(unittest.TestCase):
         self.check_invalid(lambda d: d["known_failures"].append(
             {"game": "mc", "check": "mc_corrections", "id": "other", "tracking": "tracked on #5 label overlap"}))
         self.check_invalid(lambda d: d.update(threshold=0.5))
-        self.check_invalid(lambda d: d["known_failures"][0].update(game="dn"))
+        self.check_invalid(lambda d: d["known_failures"][0].update(game="mc"))
 
     def test_promotion_requires_film_and_previous_cases(self):
         self.assertTrue(pq.evaluate_film("dn", None, {}))

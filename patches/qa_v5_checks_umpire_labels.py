@@ -433,7 +433,7 @@ def check_rendered_names_visible(tracks, video, source=None, profiles=None, n_sa
     layout = None
     if label_layout is not None or os.path.isfile(str(video) + ".labels.json"):
         paths = label_layout if label_layout is not None else [str(video) + ".labels.json"]
-        if isinstance(paths, (str, os.PathLike)):
+        if isinstance(paths, (str, os.PathLike, dict)):
             paths = [paths]
         layout = {}
         layout_size = None

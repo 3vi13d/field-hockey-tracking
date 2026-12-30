@@ -239,12 +239,12 @@ def frame_in_stretches(fi, stretches, samples):
 
 
 def extend_stretches(stretches, samples, present):
-    """Extend a kept stretch to the edge of its contiguous segment only.
+    """Extend smoothing across short B gaps on the same contiguous segment.
 
-    Frames between the stretch bounds are already included. A stretch that
-    already reaches the first or last sample of its segment is extended to the
-    first or last contiguous track frame of that segment. It is not expanded
-    across a clear opposition break inside the segment.
+    A kept home stretch is extended to the first and last frame of its
+    contiguous presence segment. A time gap still separates segments, so an
+    opposition stretch on the other side of a gap stays team B. Short edge
+    gaps and short gaps between home stretches inside one segment are filled.
     """
     if not stretches or not present:
         return stretches
@@ -258,20 +258,16 @@ def extend_stretches(stretches, samples, present):
         else:
             cur.append(fi)
     groups.append(cur)
-    sample_frames = [int(fi) for fi, _ in samples]
     out = []
-    for a, b in stretches:
-        na, nb = a, b
-        for g in groups:
-            if not (g[0] <= a and b <= g[-1]):
-                continue
-            seg_samples = [fi for fi in sample_frames if g[0] <= fi <= g[-1]]
-            if seg_samples and a <= seg_samples[0]:
-                na = g[0]
-            if seg_samples and b >= seg_samples[-1]:
-                nb = g[-1]
-            break
-        out.append((na, nb))
+    used = set()
+    for g in groups:
+        if any(g[0] <= a and b <= g[-1] or (a <= g[-1] and b >= g[0]) for a, b in stretches):
+            # Only extend when the kept stretch overlaps this contiguous segment.
+            if any(not (b < g[0] or a > g[-1]) for a, b in stretches):
+                span = (g[0], g[-1])
+                if span not in used:
+                    out.append(span)
+                    used.add(span)
     return out
 
 

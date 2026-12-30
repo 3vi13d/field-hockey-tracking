@@ -105,6 +105,26 @@ class HomeKitHueTest(unittest.TestCase):
         self.assertTrue(hk.frame_in_stretches(120, kept, samples))
 
 
+    def test_short_b_gaps_on_home_segment_are_filled(self):
+        samples = [
+            (9515, np.array([3.0, 20.0])),
+            (9520, np.array([4.0, 15.0])),
+            (9525, np.array([5.0, 10.0])),
+            (9532, np.array([10.0, -17.0])),
+            (9545, np.array([8.0, -28.0])),
+            (9550, np.array([8.0, -32.0])),
+            (9661, np.array([14.0, -24.0])),
+            (9666, np.array([7.0, 15.0])),
+            (9691, np.array([5.0, 17.0])),
+        ]
+        kept = hk.home_stretches(samples, self.model)
+        present = list(range(9515, 9694))
+        kept = hk.extend_stretches(kept, samples, present)
+        self.assertTrue(hk.frame_in_stretches(9530, kept, samples))
+        self.assertTrue(hk.frame_in_stretches(9515, kept, samples))
+        self.assertTrue(hk.frame_in_stretches(9691, kept, samples))
+
+
 if __name__ == "__main__":
     unittest.main()
 

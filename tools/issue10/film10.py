@@ -14,7 +14,7 @@ videos = {"dn": AI / "Tam vs DelNorte Q2.mp4", "mc": M / "_pipeline/tam_vs_mc_q1
 CROPS = [
  dict(id="dn_1530_ava", game="dn", frame=1530, tid=803),
  dict(id="dn_1560_ava", game="dn", frame=1560, tid=803),
- dict(id="dn_1593_ava", game="dn", frame=1593, tid=48),
+ dict(id="dn_1590_ava", game="dn", frame=1590, tid=48),
  dict(id="dn_1562_ava", game="dn", frame=1562, tid=803),
 ]
 def merge(ranges):
@@ -76,6 +76,8 @@ for g in ("dn", "mc"):
      if "expect_number" in check or "expect_named_one_of" in check:
       extra.append(tuple(check.get("frames") or c["frames"]))
   before_ranges = [tuple(x) for x in merge([(max(0, c["frame"] - 2), c["frame"] + 2) for c in gc])]
+  before_ranges += [tuple(c["frames"]) for c in load(S["v14_" + g])["cases"] if c.get("require_film_label")]
+  before_ranges = [tuple(x) for x in merge(before_ranges)]
   extra += before_ranges
   for c in previous.get(g, {}).get("clips", []):
    if c["tag"] == "after" and not any(x["path"] == c["path"] for x in after):
@@ -116,7 +118,7 @@ for g in ("dn", "mc"):
  x = ex[g]
  v14 = load(S["v14_" + g])
  v14["cases"] = [c for c in v14["cases"] if c.get("stage", "final") == "final"]
- save(run / f"{g}_v14_final_cases.json", v13, "mc")
+ save(run / f"{g}_v14_final_cases.json", v14, "mc")
  p = paths(g, S["runs"][g])
  with heavy("issue10-film-gate-" + g):
   for ver, cases in (("v8", x["cases"]), ("v9", info["v9_" + g]),

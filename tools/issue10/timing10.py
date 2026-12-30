@@ -10,10 +10,10 @@ def pct(vals, p):
  return round(s[lo] + (s[hi] - s[lo]) * (idx - lo), 4)
 
 base, code = Path(S["base_code"]), Path(S["code"])
-for f in ("duplicate_box_suppress.py", "single_digit_width.py", "apply_dup3sd_b.py", "run_name_drop_kit.py"):
+for f in ("named_low_confidence.py", "rules_umpire.py", "duplicate_box_suppress.py", "single_digit_width.py", "apply_dup3sd_b.py", "run_name_drop_kit.py"):
  assert md5(code / "src" / f) == md5(WT / "src" / f)
 assert md5(code / "chain/run_name_drop_kit.py") == md5(WT / "src/run_name_drop_kit.py")
-wrapper = Path(__file__).with_name("timed_chain28.py")
+wrapper = Path(__file__).with_name("timed_chain10.py")
 timing, problems = {}, []
 for g in ("dn", "mc"):
  root, wg = setup(g)
@@ -21,7 +21,7 @@ for g in ("dn", "mc"):
               else "kit_team_lookup_20261229_130517/mc_kit_team_lookup.pkl")
  runs = []
  with heavy("issue10-timing-" + g):
-  bd = new(wg, g, "speed_issue10_duplicate_boxes")
+  bd = new(wg, g, "speed_issue10_named_low_confidence")
   for r in range(1, 6):
    order = [("base", base), ("candidate", code)]
    if r % 2 == 0:

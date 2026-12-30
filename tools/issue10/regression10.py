@@ -12,12 +12,25 @@ def case(cid, a, b, checks):
  return dict(id=cid, moment=f"{int(a/30)//60:02d}:{int(a/30)%60:02d}", frames=[a, b],
              checks=checks, source="Ed 30 Dec 2026, bug board #10")
 
+B = {f["win_frame"]: {t["track_id"]: t for t in f["tracks"]}
+     for f in load(paths("dn", BASE_RUN["dn"])["tracks"])["frames"]}
+
+def ava(cid, a, b):
+ refs = {}
+ for fi in range(a, b + 1):
+  ts = [B[fi][t] for t in (48, 803) if t in B[fi] and B[fi][t].get("conf", 1) > 0]
+  assert ts, fi
+  refs[str(fi)] = max(ts, key=lambda t: t.get("conf", 0))["bbox"]
+ c = case(cid, a, b, [check([48, 803], a, expect_number="14", expect_name="Ava Lanigan",
+                          expect_team="A", min_share=1.0, reference_boxes=refs)])
+ c["require_film_label"] = dict(track_ids=[48, 803], text="#14 Ava Lanigan")
+ return c
+
 add = {
  "dn": [
-  case("dn_0052_ava_hidden_low_confidence", 1560, 1562,
-       [check([48, 803], 1560, expect_number="14", expect_name="Ava Lanigan", expect_team="A", min_share=1.0, include_duplicates=True)]),
-  case("dn_0053_ava_hidden_low_confidence", 1587, 1595,
-       [check(48, 1587, expect_number="14", expect_name="Ava Lanigan", expect_team="A", min_share=1.0, include_duplicates=True)]),
+  ava("dn_0052_f1560_ava_must_be_drawn", 1560, 1560),
+  ava("dn_0052_f1562_ava_must_be_drawn", 1562, 1562),
+  ava("dn_0053_f1587_1595_ava_must_be_drawn", 1587, 1595),
   case("dn_0051_ava_already_drawn_once", 1530, 1530,
        [check([48, 803], 1530, expect_number="14", expect_name="Ava Lanigan", expect_team="A", min_share=1.0, include_duplicates=True)]),
  ],
@@ -74,5 +87,5 @@ for g in ("dn", "mc"):
   reg[g] = dict(file=str(files[0]), totals={t: f'{sum(r["status"]=="pass" for r in rr.values())}/{len(rr)}' for t, rr in results.items()},
                 worse=worse, better=better, new_cases=added)
   print(g, json.dumps(reg[g]), flush=True)
-save(run / "regression_summary.json", reg)
+save(v14 / "regression_summary.json", reg)
 print("DONE")

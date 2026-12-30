@@ -48,7 +48,133 @@ def _shown_number(t):
     return None
 
 
-def suppress(T, D, team="A", shared=None):
+
+LONGER_MAX_SEG_FRAMES = 150
+
+
+def _suppress_longer_takeovers(T, drawn, team, shared=None):
+    """Remove longer unnamed overlaps when a new named track takes over an existing box.
+
+    Only hide a box while the named host is visible in the same frame. Requiring the host
+    to begin on the existing box avoids treating two independent players at a set piece
+    as duplicates.
+    """
+    if shared and shared.get("team") == team:
+        track_fis, track_ts, frame_map = shared["track_fis"], shared["track_ts"], shared["frame_map"]
+    else:
+        track_fis, track_ts, frame_map = defaultdict(list), defaultdict(list), {}
+        for fr in T["frames"]:
+            fi = fr["win_frame"]
+            frame_map[fi] = fr["tracks"]
+            for t in fr["tracks"]:
+                if t.get("team") == team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF:
+                    track_fis[t["track_id"]].append(fi)
+                    track_ts[t["track_id"]].append(t)
+
+    def visible(t):
+        return t.get("team") == team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF
+
+    def name(fi, t):
+        return _label_of(drawn.get((fi, t["track_id"]))) or _shown_number(t)
+
+    host_maps = {}
+
+    def host_map(htid):
+        if htid not in host_maps:
+            host_maps[htid] = dict(zip(track_fis[htid], track_ts[htid]))
+        return host_maps[htid]
+
+    reports = []
+    total = 0
+    for tid, fis in track_fis.items():
+        start = 0
+        while start < len(fis):
+            end = start + 1
+            while end < len(fis) and fis[end] - fis[end - 1] <= 15:
+                end += 1
+            seg_f = fis[start:end]
+            seg_t = track_ts[tid][start:end]
+            start = end
+            if not MAX_SEG_FRAMES < len(seg_f) <= LONGER_MAX_SEG_FRAMES:
+                continue
+            if any(name(fi, t) is not None for fi, t in zip(seg_f, seg_t)):
+                continue
+
+            first_seen = {}
+            candidates = []
+            for k, (fi, t) in enumerate(zip(seg_f, seg_t)):
+                for h in frame_map.get(fi, ()):
+                    htid = h["track_id"]
+                    if htid == tid or htid in first_seen or not visible(h):
+                        continue
+                    first_seen[htid] = fi
+                    if k < 3 or name(fi, h) is None:
+                        continue
+                    H = host_map(htid)
+                    if any(f in H for f in range(fi - 16, fi)):
+                        continue
+                    if _iou(t["bbox"], h["bbox"]) >= MIN_IOU:
+                        candidates.append(htid)
+
+            qualifying = []
+            for htid in candidates:
+                H = host_map(htid)
+                co = [(fi, t, H[fi]) for fi, t in zip(seg_f, seg_t) if fi in H]
+                if len(co) < 6 or len(track_fis[htid]) <= len(seg_f):
+                    continue
+                names = {name(fi, h) for fi, t, h in co} - {None}
+                if len(names) != 1:
+                    continue
+                overlapping = aligned = 0
+                strong = 0
+                for fi, t, h in co:
+                    a, b = t["bbox"], h["bbox"]
+                    ov = _iou(a, b)
+                    overlapping += ov >= 0.10
+                    strong += ov >= MIN_IOU
+                    ha, hb = a[3] - a[1], b[3] - b[1]
+                    aligned += (abs(a[3] - b[3]) <= 0.12 * max(ha, hb)
+                                and min(ha, hb) >= 0.70 * max(ha, hb))
+                if (overlapping >= 0.85 * len(co) and strong >= 3
+                        and aligned >= 0.75 * len(co)):
+                    qualifying.append((htid, next(iter(names))))
+
+            # Ambiguous matches to more than one named player keep the original box.
+            if len(qualifying) != 1:
+                continue
+            htid, host_name = qualifying[0]
+            H = host_map(htid)
+            changed = []
+            tail = 0
+            for fi, t in zip(seg_f, seg_t):
+                h = H.get(fi)
+                if h is None or not visible(h) or name(fi, h) != host_name or not visible(t):
+                    continue
+                a, b = t["bbox"], h["bbox"]
+                ha, hb = a[3] - a[1], b[3] - b[1]
+                ov = _iou(a, b)
+                same_line = (abs(a[3] - b[3]) <= 0.20 * max(ha, hb)
+                             and min(ha, hb) >= 0.60 * max(ha, hb))
+                if ov < 0.10 and not (ov > 0.0 and same_line):
+                    continue
+                if not same_line and ov < MIN_IOU:
+                    continue
+                t["dup_box_from_conf"] = t.get("conf", 1.0)
+                t["conf"] = 0.0
+                t["dup_box_suppressed_by"] = htid
+                drawn.pop((fi, tid), None)
+                changed.append(fi)
+            if changed:
+                total += len(changed)
+                reports.append(dict(dup_tid=tid, host_tid=htid, name=host_name,
+                                    start=changed[0], end=changed[-1], suppressed=len(changed),
+                                    bridged=0, reason="named track took over existing unnamed box"))
+    return total, reports
+
+
+
+
+def _suppress_short(T, D, team="A", shared=None):
     """Suppress transient duplicate Team-A boxes over named players. Mutates T and D in place."""
     drawn = D["drawn"] if isinstance(D, dict) and "drawn" in D else D
     drawn_get = drawn.get
@@ -221,3 +347,13 @@ def suppress(T, D, team="A", shared=None):
         bridged_frames=bridged_frames,
         segments=segments_rep,
     )
+
+
+def suppress(T, D, team="A", shared=None):
+    """Run the existing short-duplicate pass, then handle longer unnamed overlaps."""
+    report = _suppress_short(T, D, team=team, shared=shared)
+    drawn = D["drawn"] if isinstance(D, dict) and "drawn" in D else D
+    count, segments = _suppress_longer_takeovers(T, drawn, team, shared)
+    report["suppressed_frames"] += count
+    report["segments"].extend(segments)
+    return report

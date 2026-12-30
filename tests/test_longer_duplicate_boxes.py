@@ -23,7 +23,7 @@ def scene(kind="duplicate", move=True):
             other = [x + 45 + max(0, fi - 30) * 4, 96, x + 115 + max(0, fi - 30) * 4, 270]
         else:
             # Offset boxes: lower overlap, but the feet stay on the same line.
-            other = [x + 38, 90, x + 108, 272]
+            other = ([x + 38, 90, x + 108, 272] if fi < 14 else [x + 52, 90, x + 122, 272])
         team = "B" if kind == "opponent" else "A"
         t = dict(track_id=22, bbox=other, conf=.7, team=team)
         if kind == "named":
@@ -39,6 +39,12 @@ def scene(kind="duplicate", move=True):
                                     team="A", roster_confirmed=True,
                                     roster_profile=dict(jersey_number="8")))
             drawn[(f["win_frame"], 11)] = ("8", "confirmed")
+    for fi in range(100, 150):
+        x = 100 + (fi * 5 if move else 0)
+        frames.append(dict(win_frame=fi, tracks=[dict(
+            track_id=11, bbox=[x, 100, x + 70, 270], conf=.55, team="A",
+            roster_confirmed=True, roster_profile=dict(jersey_number="8"))]))
+        drawn[(fi, 11)] = ("8", "confirmed")
     return dict(frames=frames), dict(drawn=drawn)
 
 

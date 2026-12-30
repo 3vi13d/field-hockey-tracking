@@ -316,6 +316,67 @@ def apply(T, D, rows):
             if kept[k][0] <= fi and label != "home":
                 moved.add(id(t))
 
+    # Hysteresis: a short return to team A between away stretches, or a short
+    # weak tail after an away stretch, stays team B. Clear home evidence and
+    # long gaps still end the away stretch, so a blue stretch stays team A.
+    hold_frames = 45
+    tail_frames = 30
+    for tid, items in by_track.items():
+        items.sort(key=lambda x: x[0])
+        n = len(items)
+        dem = [id(t) in moved for _, t in items]
+        if not any(dem):
+            continue
+        changed = True
+        while changed:
+            changed = False
+            i = 0
+            while i < n:
+                if not dem[i]:
+                    i += 1
+                    continue
+                j = i
+                while j < n and dem[j]:
+                    j += 1
+                k = j
+                while k < n and not dem[k]:
+                    k += 1
+                if k < n and k > j:
+                    gap = items[k][0] - items[j - 1][0]
+                    ok = gap <= hold_frames and all(
+                        items[p][1].get("team") == "A" and not items[p][1].get("staff")
+                        for p in range(j, k)
+                    )
+                    if ok:
+                        for p in range(j, k):
+                            dem[p] = True
+                            moved.add(id(items[p][1]))
+                        changed = True
+                i = j
+        # Short weak tail after the last demoted box, only if it does not hit home evidence.
+        last = max(i for i in range(n) if dem[i])
+        for k in range(last + 1, n):
+            fi, t = items[k]
+            if t.get("team") != "A" or t.get("staff"):
+                break
+            if fi - items[last][0] > tail_frames:
+                break
+            if get((fi, tid), "weak") == "home":
+                break
+            dem[k] = True
+            moved.add(id(t))
+        first = min(i for i in range(n) if dem[i])
+        for k in range(first - 1, -1, -1):
+            fi, t = items[k]
+            if t.get("team") != "A" or t.get("staff"):
+                break
+            if items[first][0] - fi > tail_frames:
+                break
+            if get((fi, tid), "weak") == "home":
+                break
+            dem[k] = True
+            moved.add(id(t))
+
     for f in T["frames"]:
         fi = f["win_frame"]
         for t in f["tracks"]:

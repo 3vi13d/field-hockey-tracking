@@ -4,6 +4,8 @@ import json
 import os
 import pickle
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 FORMAT = 1
@@ -19,9 +21,14 @@ def fail(message):
 
 def file_md5(path):
     h = hashlib.md5()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(8 * 1024 * 1024), b""):
-            h.update(block)
+    buf = bytearray(8 * 1024 * 1024)
+    view = memoryview(buf)
+    with open(path, "rb", buffering=0) as f:
+        while True:
+            n = f.readinto(buf)
+            if not n:
+                break
+            h.update(view[:n])
     return h.hexdigest()
 
 
@@ -75,7 +82,11 @@ def resolve(root, path, configs):
     if path:
         paths.append(path)
     else:
-        for cfg in configs:
+        all_configs = list(configs)
+        chain_cfg = os.environ.get("FHT_NAME_KIT_CONFIG")
+        if chain_cfg and os.path.isfile(chain_cfg):
+            all_configs.append(chain_cfg)
+        for cfg in all_configs:
             if cfg:
                 with open(cfg) as f:
                     value = json.load(f).get("home_kit_cache")
@@ -87,6 +98,45 @@ def resolve(root, path, configs):
     if len(resolved) != 1:
         fail(f"game configs specify different files: {resolved}")
     return resolved[0]
+
+
+
+_early = {}
+
+
+def start_early(path):
+    """Start verifying the stored source video while earlier pipeline stages run."""
+    try:
+        stored = Stored(path)
+        video = stored.data.get("video")
+        if not video:
+            return
+    except HomeKitCacheError:
+        return  # The home-kit stage loads the same file and raises the error.
+
+    from concurrent.futures import Future
+    future = Future()
+
+    def run():
+        try:
+            if sys.platform == "darwin" and os.path.isfile("/sbin/md5"):
+                p = subprocess.run(["/sbin/md5", "-q", str(video)], capture_output=True, text=True, check=True)
+                future.set_result(p.stdout.strip())
+            else:
+                future.set_result(file_md5(video))
+        except BaseException as e:
+            future.set_exception(e)
+
+    threading.Thread(target=run, daemon=True).start()
+    _early[os.path.abspath(path)] = (stored, video, future)
+
+
+class _EarlyHash:
+    def __init__(self, future):
+        self.future = future
+
+    def result(self):
+        return self.future.result()
 
 
 class Stored:

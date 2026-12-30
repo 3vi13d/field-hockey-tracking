@@ -79,6 +79,13 @@ def main(argv=None):
             cp = os.path.join(run, "game_config.json")
             wg.dump_json(cfg, cp, indent=1)
             paths["config"] = cp
+        if "--run-chain" in opts:
+            with open(opts["--chain-config"]) as f:
+                chain_cfg = json.load(f)
+            chain_cfg["home_kit_cache"] = path
+            cp = os.path.join(run, "chain_config.json")
+            wg.dump_json(chain_cfg, cp, indent=1)
+            paths["chain_config"] = cp
         paths["cache"] = path
 
     os.chdir(root)
@@ -88,6 +95,8 @@ def main(argv=None):
     print("CACHE", paths["cache"])
     if "config" in paths:
         print("GAME_CONFIG", paths["config"])
+    if "chain_config" in paths:
+        print("CHAIN_CONFIG", paths["chain_config"])
     print("EXTRACTION_SECONDS", round(time.perf_counter() - start, 3))
     return 0
 

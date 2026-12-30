@@ -104,9 +104,17 @@ def main(argv=None, extract_home_kit=None):
     video_hash = None
     if extract_home_kit is None:
         cache_path = hkc.resolve(root, home_cache_path, [getattr(ua, 'game_config', None), getattr(ra, 'game_config', None)])
-        stored_home = hkc.Stored(cache_path)
-        video_pool = ThreadPoolExecutor(1)
-        video_hash = video_pool.submit(hkc.file_md5, str(ua.video)) if getattr(ua, 'video', None) else None
+        early_home = hkc._early.pop(cache_path, None)
+        video = getattr(ua, 'video', None)
+        if early_home is not None:
+            stored_home = early_home[0]
+        else:
+            stored_home = hkc.Stored(cache_path)
+        if early_home is not None and video and os.path.realpath(str(video)) == os.path.realpath(str(early_home[1])):
+            video_hash = hkc._EarlyHash(early_home[2])
+        else:
+            video_pool = ThreadPoolExecutor(1)
+            video_hash = video_pool.submit(hkc.file_md5, str(video)) if video else None
     ball_pool = None
     if ball_path:
         # Read the ball inputs while the rules and umpire layers run.

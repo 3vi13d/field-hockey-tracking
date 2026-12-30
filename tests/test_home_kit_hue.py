@@ -296,6 +296,26 @@ class StoredHomeKitTest(unittest.TestCase):
             self.hkc.resolve(self.tmp.name, None, [])
 
 
+    def test_early_verification_accepts_current_video_and_refuses_stale_video(self):
+        import json
+        cfg = os.path.join(self.tmp.name, "chain_config.json")
+        with open(cfg, "w") as f:
+            json.dump({"home_kit_cache": self.cache}, f)
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"FHT_NAME_KIT_CONFIG": cfg}):
+            self.assertEqual(self.hkc.resolve(self.tmp.name, None, []), self.cache)
+        for content, valid in ((b"original video", True), (b"changed video", False)):
+            with open(self.video, "wb") as f:
+                f.write(content)
+            self.hkc.start_early(self.cache)
+            s, _, future = self.hkc._early.pop(self.cache)
+            h = self.hkc._EarlyHash(future)
+            if valid:
+                s.validate(self.video, self.bands, "game", video_hash=h)
+            else:
+                with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video md5 mismatch"):
+                    s.validate(self.video, self.bands, "game", video_hash=h)
+
 if __name__ == "__main__":
     unittest.main()
 

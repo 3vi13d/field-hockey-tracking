@@ -127,3 +127,105 @@ class NameConservationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def pan_scene(exit_edge="R", entry_edge="R", gap=110, reentry_hair=120, reads=None, held_elsewhere=False,
+              earlier_name="14", exit_name="22", later_name="22"):
+    """A named player leaves at a frame edge; the same track earlier carried another player, then an
+    unnamed piece re-enters at an edge and is confirmed as the later name after a number cut."""
+    W, HT = 1986, 1108
+    exit_last = 700
+    start = exit_last + gap
+    cut = start + 110
+    spans = {
+        # tid: list of (start, end, edge, hair, name or None)
+        10: [(exit_last - 80, exit_last, exit_edge, 120, exit_name)],
+        20: [(start - 420, start - 180, None, 40, earlier_name),
+             (start, cut - 1, entry_edge, reentry_hair, None),
+             (cut, cut + 200, None, 120, later_name)],
+        30: [(start - 420, cut + 200, None, 80, "3")],
+        # Second confident sightings so each player's signature has a within-player scale.
+        31: [(0, 60, None, 121, exit_name)],
+        32: [(0, 60, None, 41, earlier_name)],
+        33: [(0, 60, None, 81, "3")],
+    }
+    if held_elsewhere:
+        spans[40] = [(start, cut - 1, None, 120, later_name)]
+    n = cut + 260
+    frames = [dict(win_frame=i, tracks=[]) for i in range(n)]
+    # A box at the bottom edge sets the frame height, so mid-frame boxes are not read as edges.
+    spans[50] = [(0, 5, "BOTTOM", 80, None)]
+    pieces, piece_of, pitch, bands, hair = [], {}, [], [], []
+    for tid, parts in spans.items():
+        for a, b, edge, h, name in parts:
+            p = len(pieces)
+            fs = list(range(a, b + 1))
+            pieces.append(dict(tid=tid, start=a, end=b, frames=fs))
+            for f in fs:
+                piece_of[(tid, f)] = p
+                if edge == "BOTTOM":
+                    bb = [900, HT - 160, 960, HT]
+                elif edge == "R":
+                    bb = [W - 90, 300, W - 10, 460]
+                elif edge == "L":
+                    bb = [8, 300, 88, 460]
+                else:
+                    bb = [900, 500, 960, 660]
+                frames[f]["tracks"].append(dict(track_id=tid, team="A", conf=0.9, bbox=bb))
+                pitch.append([f, tid, 30.0, 10.0, 1, 0, 0])
+                bands.append([f, tid, 0, 0] + [100, h / 10, 0] * 3)
+                if f % 3 == 0:
+                    hair.append([f, tid, h, h / 20, h / 10, h / 1000, h / 500, h])
+    drawn = {}
+    for tid, parts in spans.items():
+        for a, b, edge, h, name in parts:
+            if name is not None:
+                for f in range(a, b + 1):
+                    drawn[(f, tid)] = (name, "piece_confirmed")
+    inputs = dict(pitch=np.array(pitch, float), bands=np.array(bands, float), cluster_model=model(),
+                  overlap=np.zeros((0, 2), int), reads=reads or {}, roster={"3", "7", "14", "22"},
+                  hair=np.array(hair, float), keepers=(), fps=29.97)
+    return dict(drawn=drawn), dict(pieces=pieces, piece_of=piece_of, split_log=[]), dict(frames=frames), inputs, start, cut
+
+
+class PanReentryTest(unittest.TestCase):
+    def reentry_labels(self, out, start, cut, tid=20):
+        return [nc.label_of(out["drawn"].get((f, tid))) for f in range(start, cut)]
+
+    def test_edge_reentry_takes_later_confirmed_name_backward(self):
+        D, B, T, I, start, cut = pan_scene()
+        out, rep = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {"22"})
+        # Earlier identity on the same track is untouched.
+        self.assertEqual(nc.label_of(out["drawn"][(start - 300, 20)]), "14")
+
+    def test_no_same_name_exit_at_that_edge_stays_unnamed(self):
+        D, B, T, I, start, cut = pan_scene(exit_edge="L")
+        out, _ = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {None})
+
+    def test_exit_outside_pan_window_stays_unnamed(self):
+        D, B, T, I, start, cut = pan_scene(gap=900)
+        out, _ = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {None})
+
+    def test_reentry_more_like_earlier_identity_stays_unnamed(self):
+        D, B, T, I, start, cut = pan_scene(reentry_hair=40)
+        out, _ = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {None})
+
+    def test_conflicting_read_blocks_edge_reentry(self):
+        reads = {(20, 830): [("3", 0.95)], (20, 860): [("3", 0.95)]}
+        D, B, T, I, start, cut = pan_scene(reads=reads)
+        out, _ = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {None})
+
+    def test_name_already_drawn_in_those_frames_blocks_edge_reentry(self):
+        D, B, T, I, start, cut = pan_scene(held_elsewhere=True)
+        out, _ = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {None})
+
+    def test_reentry_away_from_edge_stays_unnamed(self):
+        D, B, T, I, start, cut = pan_scene(entry_edge=None)
+        out, _ = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {None})

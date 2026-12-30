@@ -1,0 +1,7 @@
+{
+  "fixture": {
+    "home": {"team": "Tam", "shirt": "royal blue"},
+    "away": {"team": "Del Norte", "shirt": "white", "socks": "pink"},
+    "source": "Ed's rule, 29 Dec 2026: Tam at home in royal blue, the away side usually white, DN with pink socks. The DN video overlay shows THE HAWK NEST."
+  }
+}

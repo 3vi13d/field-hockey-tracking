@@ -7,6 +7,7 @@ while the rules layer runs. Name conservation runs on the dup3sd_b names first.
 """
 import gc
 import json
+import numpy as np
 import os
 import pickle
 import sys
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kit_team_restore as ktr
+import team_kit_seed as tks
 import name_conservation as nc
 import rules_layer as rl
 import umpire_kit as uk
@@ -43,6 +45,20 @@ def umpire_groups(T):
         if not tied:
             break
     return {tid: groups[tid] for tid in sorted(groups, key=lambda k: first.get(k, -1))}
+
+
+def kit_seed_report(ra, ua, T):
+    """Fixture seed for the team kits, confirmed or overridden by this game's opening clusters."""
+    cfg = json.load(open(ua.game_config)) if getattr(ua, 'game_config', None) else {}
+    model = json.load(open(ra.model)) if getattr(ra, 'model', None) else {}
+    fixture, fixture_file = tks.load_fixture(cfg, getattr(ua, 'game_config', None), root)
+    rep = tks.seed_and_confirm(fixture, model.get('report', model))
+    rep['fixture_file'] = fixture_file
+    bands = cfg.get('bands')
+    if bands and os.path.exists(bands):
+        bad = tks.white_pink_on_a(T, np.load(bands)['rows'])
+        rep['white_shirt_pink_socks_team_a'] = dict(boxes=len(bad), tracks=sorted({t for _, t in bad}))
+    return rep
 
 
 def main(argv=None):
@@ -75,6 +91,7 @@ def main(argv=None):
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
+        seed = kit_seed_report(ra, ua, T3)
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
@@ -89,6 +106,7 @@ def main(argv=None):
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
+        wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
     finally:
         if gc_on:
             gc.enable()

@@ -204,9 +204,15 @@ def badge(img, text, x, y, col):
                 (0, 0, 0) if lum > 140 else (255, 255, 255), 1, cv2.LINE_AA)
 
 
+_BADGE_SIZES = {}
+
+
 def _badge_size(text):
-    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-    return tw, th
+    s = _BADGE_SIZES.get(text)
+    if s is None:
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        s = _BADGE_SIZES[text] = (tw, th)
+    return s
 
 
 def _label_rect(text, x, y):
@@ -235,7 +241,8 @@ def place_labels(img, items, ball=None):
 
     Returns [(text, x, y, col, moved)] where (x, y) is the badge anchor (same meaning as badge()).
     Labels keep their default spot above their box when it is free. A label that would be covered moves
-    to the nearest free spot, preferring straight up, then sideways, then below its box.
+    to the nearest free spot, preferring straight up, then sideways, then below its box. A label that
+    runs past the left or right edge is pulled back inside the frame.
     """
     H, W = img.shape[:2]
     radar = radar_rect(img)
@@ -246,61 +253,93 @@ def place_labels(img, items, ball=None):
         bx, by = int(round(ball[0])), int(round(ball[1]))
         fixed.append((bx - 17, by - 17, bx + 17, by + 17))
 
+    n = len(items)
+    sizes = [_badge_size(t) for _, t, _ in items]
     defaults = []
-    for (x1, y1, x2, y2), text, col in items:
-        defaults.append(_label_rect(text, x1, y1))
+    anchors = []
+    for k, ((x1, y1, x2, y2), text, col) in enumerate(items):
+        tw, th = sizes[k]
+        lw = tw + 6
+        ax = x1
+        if ax + lw > W:
+            ax = W - lw
+        if ax < 0:
+            ax = 0
+        anchors.append(ax)
+        y0 = max(0, y1 - th - 6)
+        defaults.append((ax, y0, ax + lw, y0 + th + 6))
+
+    def rect_at(k, cx, cy):
+        tw, th = sizes[k]
+        y0 = max(0, cy - th - 6)
+        return (cx, y0, cx + tw + 6, y0 + th + 6)
 
     placed = []  # rects already taken
-    result = [None] * len(items)
-    # Place labels whose default spot is free of fixed obstacles and of other default labels first,
-    # so a label only moves when it has to.
-    order = list(range(len(items)))
+    result = [None] * n
+    order = range(n)
+
+    def hits(rect, others):
+        for o in others:
+            if min(rect[2], o[2]) + 2 > max(rect[0], o[0]) and min(rect[3], o[3]) + 2 > max(rect[1], o[1]):
+                return True
+        return False
 
     def free(rect, skip):
         if rect[0] < 0 or rect[1] < 0 or rect[2] > W or rect[3] > H:
             return False
-        if any(_overlaps(rect, f) for f in fixed):
+        if hits(rect, fixed) or hits(rect, placed):
             return False
-        if any(_overlaps(rect, r) for r in placed):
-            return False
-        # Do not sit on a default spot of a label not yet placed, unless that spot is itself blocked.
+        # Do not sit on a default spot of a label not yet placed.
         for j in order:
             if j == skip or result[j] is not None:
                 continue
-            if _overlaps(rect, defaults[j]):
+            o = defaults[j]
+            if min(rect[2], o[2]) + 2 > max(rect[0], o[0]) and min(rect[3], o[3]) + 2 > max(rect[1], o[1]):
                 return False
         return True
 
     def candidates(k):
         (x1, y1, x2, y2), text, col = items[k]
-        tw, th = _badge_size(text)
+        tw, th = sizes[k]
         lh = th + 6
-        out = [(x1, y1)]
-        for step in range(1, 7):
-            out.append((x1, y1 - step * (lh + 2)))
-        for step in range(1, 5):
-            dx = step * 24
-            out.append((x1 + dx, y1))
-            out.append((x1 - dx, y1))
-            out.append((x1 + dx, y1 - (lh + 2)))
-            out.append((x1 - dx, y1 - (lh + 2)))
-        # below the box top, inside or under the box
-        out.append((x1, y2 + lh + 2))
-        out.append((x1, y1 + lh + 8))
-        for step in range(1, 4):
-            out.append((x1, y2 + lh + 2 + step * (lh + 2)))
-        return out
+        lw = tw + 6
+        ax = anchors[k]
+        step_y = lh + 2
+        out = [(ax, y1)]
+        for s in range(1, 16):
+            out.append((ax, y1 - s * step_y))
+        for s in range(1, 14):
+            dx = s * 24
+            for cx in (ax + dx, ax - dx):
+                out.append((cx, y1))
+                out.append((cx, y1 - step_y))
+                out.append((cx, y1 - 2 * step_y))
+        if radar is not None:
+            out.append((radar[0] - lw - 3, y1))
+            out.append((ax, radar[1] - 3))
+            out.append((radar[0] - lw - 3, radar[1] - 3))
+        out.append((ax, y2 + lh + 2))
+        out.append((ax, y1 + lh + 8))
+        for s in range(1, 6):
+            out.append((ax, y2 + lh + 2 + s * step_y))
+        res = []
+        for cx, cy in out:
+            if cx + lw > W:
+                cx = W - lw
+            if cx < 0:
+                cx = 0
+            res.append((cx, cy))
+        return res
 
     pending = set(order)
     # First pass: keep labels that are free.
     for k in order:
         (x1, y1, x2, y2), text, col = items[k]
         rect = defaults[k]
-        blocked_fixed = any(_overlaps(rect, f) for f in fixed)
-        blocked_label = any(_overlaps(rect, defaults[j]) for j in order if j != k)
-        if not blocked_fixed and not blocked_label and rect[0] >= 0 and rect[2] <= W:
+        if rect[1] >= 0 and rect[3] <= H and not hits(rect, fixed) and not any(
+                hits(rect, [defaults[j]]) for j in order if j != k):
             placed.append(rect)
-            result[k] = (text, x1, y1, col, False)
+            result[k] = (text, anchors[k], y1, col, anchors[k] != x1)
             pending.discard(k)
 
     for k in order:
@@ -308,13 +347,30 @@ def place_labels(img, items, ball=None):
             continue
         (x1, y1, x2, y2), text, col = items[k]
         chosen = None
+        best = None
         for cx, cy in candidates(k):
-            rect = _label_rect(text, cx, cy)
+            rect = rect_at(k, cx, cy)
             if free(rect, k):
                 chosen = (cx, cy, rect)
                 break
+            # Remember the least covered in-frame spot in case nothing is fully free.
+            if rect[0] >= 0 and rect[1] >= 0 and rect[2] <= W and rect[3] <= H:
+                cost = 0
+                for o in fixed:
+                    if _overlaps(rect, o, pad=0):
+                        cost += 1000
+                for o in placed:
+                    if _overlaps(rect, o, pad=0):
+                        cost += 10
+                if best is None or cost < best[0]:
+                    best = (cost, cx, cy, rect)
         if chosen is None:
-            chosen = (x1, y1, defaults[k])
+            if best is not None and best[0] < 1000:
+                chosen = (best[1], best[2], best[3])
+            elif best is not None:
+                chosen = (best[1], best[2], best[3])
+            else:
+                chosen = (anchors[k], y1, defaults[k])
         placed.append(chosen[2])
         result[k] = (text, chosen[0], chosen[1], col, (chosen[0], chosen[1]) != (x1, y1))
         pending.discard(k)

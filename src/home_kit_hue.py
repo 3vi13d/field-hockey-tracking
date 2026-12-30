@@ -124,7 +124,7 @@ def sample_tracks(video, tracks_by_tid):
             up = _band_ab(img, bb, 0.18, 0.36)
             sock = _band_ab(img, bb, 0.78, 0.95)
             if low is not None:
-                got[tid]["low"].append(low)
+                got[tid]["low"].append((fi, low))
             if up is not None:
                 got[tid]["up"].append(up)
             if sock is not None:
@@ -135,9 +135,52 @@ def sample_tracks(video, tracks_by_tid):
 
 
 def _median(samples):
-    if len(samples) < MIN_SAMPLES:
+    vals = [v for v in samples]
+    if vals and isinstance(vals[0], tuple):
+        vals = [v for _, v in vals]
+    if len(vals) < MIN_SAMPLES:
         return None
-    return np.median(np.asarray(samples, float), axis=0)
+    return np.median(np.asarray(vals, float), axis=0)
+
+
+def home_stretches(samples, model):
+    """Contiguous sampled stretches whose lower shirt clearly matches the home kit.
+
+    samples: list of (frame, lower_shirt_ab). A stretch is kept only when its own
+    median score and the share of clear home samples meet the track rule.
+    Frames between two kept samples stay in the stretch only if both ends match.
+    """
+    scored = []
+    for fi, ab in samples:
+        scored.append((int(fi), home_score(ab, model)))
+    stretches = []
+    cur = []
+    for fi, score in scored:
+        if score >= LOWER_SHARE_SCORE:
+            cur.append((fi, score))
+        else:
+            if cur:
+                stretches.append(cur)
+                cur = []
+    if cur:
+        stretches.append(cur)
+    kept = []
+    for st in stretches:
+        scores = [sc for _, sc in st]
+        share = float(np.mean([sc >= LOWER_SHARE_SCORE for sc in scores]))
+        if len(st) >= 2 and float(np.median(scores)) >= MIN_LOWER_SCORE and share >= MIN_LOWER_SHARE:
+            kept.append((st[0][0], st[-1][0]))
+        elif len(st) == 1 and scores[0] >= MIN_LOWER_SCORE and len(scored) <= 2:
+            kept.append((st[0][0], st[0][0]))
+    return kept
+
+
+def frame_in_stretches(fi, stretches, samples):
+    """A frame belongs to a kept stretch from its first sampled frame through its last."""
+    for a, b in stretches:
+        if a <= fi <= b:
+            return True
+    return False
 
 
 def restore_home_kit(T, video, bands_path):
@@ -177,18 +220,26 @@ def restore_home_kit(T, video, bands_path):
         lows = samples[tid]["low"]
         share = None
         if lows:
-            share = float(np.mean([home_score(v, model) >= LOWER_SHARE_SCORE for v in lows]))
+            share = float(np.mean([home_score(v, model) >= LOWER_SHARE_SCORE for _, v in lows]))
         if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False), lower_share=share):
             restore_ids.add(tid)
     if not restore_ids:
         return []
+    stretches = {}
+    for tid in restore_ids:
+        kept = home_stretches(samples[tid]["low"], model)
+        if not kept:
+            # Whole-track rule passed, but no contiguous clear stretch. Keep the track.
+            lows = samples[tid]["low"]
+            kept = [(lows[0][0], lows[-1][0])] if lows else []
+        stretches[tid] = kept
     counts = {tid: 0 for tid in restore_ids}
     spans = {tid: [None, None] for tid in restore_ids}
     for fr in T["frames"]:
         fi = fr["win_frame"]
         for t in fr["tracks"]:
             tid = t["track_id"]
-            if tid in restore_ids and t.get("team") == "B":
+            if tid in restore_ids and t.get("team") == "B" and frame_in_stretches(fi, stretches[tid], samples[tid]["low"]):
                 t["kit_hue_from"] = "B"
                 t["team"] = "A"
                 counts[tid] += 1
@@ -198,3 +249,58 @@ def restore_home_kit(T, video, bands_path):
         changed.append(dict(tid=int(tid), boxes=int(counts[tid]), start=spans[tid][0], end=spans[tid][1]))
     return changed
 
+
+
+def read_restored_jerseys(T, video, restored):
+    """Read jerseys on boxes restored to team A. The offline OCR skipped team B boxes."""
+    ids = {int(r["tid"]) for r in restored or []}
+    if not ids or not video:
+        return {}
+    import cv2
+    from rapidocr_onnxruntime import RapidOCR
+    ocr = RapidOCR(use_angle_cls=False)
+    need = {}
+    for fr in T["frames"]:
+        fi = fr["win_frame"]
+        for t in fr["tracks"]:
+            if t["track_id"] in ids and t.get("team") == "A" and t.get("kit_hue_from") == "B" and _visible(t):
+                x1, y1, x2, y2 = t["bbox"]
+                if (y2 - y1) < 60:
+                    continue
+                need.setdefault(fi, []).append((t["track_id"], t["bbox"]))
+    out = {}
+    if not need:
+        return out
+    cap = cv2.VideoCapture(str(video))
+    fi = 0
+    last = max(need)
+    while fi <= last:
+        ok, img = cap.read()
+        if not ok:
+            break
+        for tid, bb in need.get(fi, []):
+            x1, y1, x2, y2 = bb
+            h, w = y2 - y1, x2 - x1
+            a = max(0, int(y1))
+            b = min(img.shape[0], int(y1 + 0.62 * h))
+            c = max(0, int(x1 - 0.15 * w))
+            d = min(img.shape[1], int(x2 + 0.15 * w))
+            crop = img[a:b, c:d]
+            if crop.size == 0:
+                continue
+            crop = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            res, _ = ocr(crop, use_det=True, use_cls=False, use_rec=True)
+            reads = []
+            for item in res or []:
+                text = str(item[1]).strip()
+                conf = float(item[2])
+                digits = "".join(ch for ch in text if ch.isdigit())
+                if digits and conf >= 0.55:
+                    reads.append((int(fi), digits, conf))
+            if reads:
+                out.setdefault(int(tid), []).extend(reads)
+        fi += 1
+    cap.release()
+    for tid in out:
+        out[tid].sort()
+    return out

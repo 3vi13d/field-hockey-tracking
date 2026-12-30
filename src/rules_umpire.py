@@ -139,6 +139,15 @@ def main(argv=None):
                 shared_H = np.array(z_shared['H_img_to_pitch_yd'], copy=True)
                 rrp_extra['H'] = shared_H
         shared_tracks = {}
+        if home_restored:
+            extra_reads = hkh.read_restored_jerseys(T3, getattr(ua, 'video', None), home_restored)
+            if extra_reads:
+                merged = dict(rrp_extra.get('raw_reads') or {})
+                for tid, rows in extra_reads.items():
+                    merged.setdefault(tid, [])
+                    merged[tid] = sorted(list(merged[tid]) + list(rows))
+                rrp_extra = dict(rrp_extra)
+                rrp_extra['raw_reads'] = merged
         D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra, nc_ctx=nc_ctx, shared=shared_tracks)
         import duplicate_box_suppress as dbs
         dup_rep = dbs.suppress(T3, D3, shared=shared_tracks)

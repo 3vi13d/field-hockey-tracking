@@ -54,6 +54,21 @@ class HomeKitHueTest(unittest.TestCase):
         self.assertFalse(hk.should_restore("B", "B", (5, -20), (4, -3), (6, -8), self.model, lower_share=0.10))
 
 
+    def test_mixed_track_restores_only_home_stretch(self):
+        # opposition stretch, then a clear home-kit stretch
+        samples = [
+            (10, np.array([3.0, 6.0])),
+            (15, np.array([3.0, 5.0])),
+            (20, np.array([4.0, -22.0])),
+            (25, np.array([5.0, -24.0])),
+            (30, np.array([6.0, -20.0])),
+        ]
+        kept = hk.home_stretches(samples, self.model)
+        self.assertEqual(kept, [(20, 30)])
+        self.assertFalse(hk.frame_in_stretches(10, kept, samples))
+        self.assertTrue(hk.frame_in_stretches(25, kept, samples))
+
+
 if __name__ == "__main__":
     unittest.main()
 

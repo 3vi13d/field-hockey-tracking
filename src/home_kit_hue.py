@@ -252,7 +252,7 @@ def extend_stretches(stretches, samples, present):
     groups = []
     cur = [present[0]]
     for fi in present[1:]:
-        if fi - cur[-1] > 1:
+        if fi - cur[-1] > GAP_FRAMES:
             groups.append(cur)
             cur = [fi]
         else:
@@ -316,7 +316,7 @@ def restore_home_kit(T, video, bands_path):
     stretches = {}
     for tid in restore_ids:
         kept = home_stretches(samples[tid]["low"], model)
-        present = [fi for fi, _bb in obs]
+        present = [fi for fi, _bb in chosen[tid]]
         stretches[tid] = extend_stretches(kept, samples[tid]["low"], present)
     counts = {tid: 0 for tid in restore_ids}
     spans = {tid: [None, None] for tid in restore_ids}

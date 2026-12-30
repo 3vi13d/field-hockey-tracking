@@ -217,6 +217,17 @@ def execute(path, argv=None):
     sys.argv = [str(path)] + [str(x) for x in (argv or [])]
     runpy.run_path(str(path), run_name="__main__")
 
+def select_folded_runner(here, pipe, p):
+    """Use the single-digit stage shipped with this code, not a stale config snapshot."""
+    if os.path.basename(here) == "chain":
+        local = os.path.normpath(os.path.join(here, "..", "src", "run_dup3sd_b_folded.py"))
+    else:
+        local = os.path.join(here, "run_dup3sd_b_folded.py")
+    if os.path.isfile(local):
+        return local
+    return p(pipe.get("folded_runner", os.path.join(here, "run_dup3sd_b_folded.py")))
+
+
 def main():
     root = os.path.abspath(sys.argv[1])
     game, cfg = sys.argv[2], os.path.abspath(sys.argv[3])
@@ -260,7 +271,7 @@ def main():
                 os.path.join(base, game + "_bands.npz"), os.path.join(base, game + "_cluster_model.json"),
                 os.path.join(run, "v6_14_drawn.pkl"), game + "_v6_16d_drawn.pkl", game + "_gate_d.json",
                 "--run-dir", run])
-            execute(p(pipe.get("folded_runner", os.path.join(here, "run_dup3sd_b_folded.py"))),
+            execute(select_folded_runner(here, pipe, p),
                     [root, game, p(pipe["lost_name_lookup"]), gate_out])
     print("WALL", time.perf_counter() - t0)
     print("RUN", run)

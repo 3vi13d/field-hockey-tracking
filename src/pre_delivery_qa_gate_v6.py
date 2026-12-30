@@ -154,7 +154,7 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
              "tam_confirmed_number_share", "identity_switches_per_min", "umpire_identity_count",
              "umpire_labels",
              "radar_orientation", "stationary_ball_0636", "lock_lost_ball", "propagated_name_conflict",
-             "same_name_two_tracks", "tam_name_once_per_frame", "relink_speed", "rendered_names_visible",
+             "same_name_two_tracks", "tam_name_once_per_frame", "relink_speed", "rendered_names_visible", "rendered_label_glyphs",
              "drawn_regression_cases"]
     checks["game_identity"] = dict(status="PASS" if identity_ok else "FAIL", problems=problems,
                                    rule="FAIL if --game is unknown, or the homography MD5 or frame counts do not match that game")
@@ -347,6 +347,9 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
         if rn.get("sampled", 0) == 0 and rn.get("status") == "PASS":
             rn = dict(rn, status="FAIL", reason="no confirmed named tracks to sample")
         checks["rendered_names_visible"] = rn
+
+    from label_glyph_qa import check_label_glyphs
+    checks["rendered_label_glyphs"] = check_label_glyphs(renderer_path, root, profiles_map, tracks)
 
     checks["drawn_regression_cases"] = regression_check(game_id, game, root, drawn_path, tracks_path,
                                                         base_drawn_path, base_tracks_path, promotion_record,

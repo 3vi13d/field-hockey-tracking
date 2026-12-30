@@ -4,11 +4,10 @@ import json
 import os
 import pickle
 import subprocess
-import sys
-import threading
 from pathlib import Path
 
-FORMAT = 1
+FORMAT = 2
+VIDEO_EDGE_BYTES = 4 * 1024 * 1024
 
 
 class HomeKitCacheError(RuntimeError):
@@ -33,7 +32,21 @@ def file_md5(path):
 
 
 def fingerprint(value):
-    return hashlib.md5(repr(value).encode("utf-8")).hexdigest()
+    return hashlib.md5(pickle.dumps(value, protocol=5)).hexdigest()
+
+
+def video_fingerprint(path):
+    """Cheap source-video check: size, modification time, and the first and last 4 MB."""
+    with open(path, "rb") as f:
+        st = os.fstat(f.fileno())
+        first = hashlib.md5(f.read(VIDEO_EDGE_BYTES)).hexdigest()
+        f.seek(max(0, st.st_size - VIDEO_EDGE_BYTES))
+        last = hashlib.md5(f.read(VIDEO_EDGE_BYTES)).hexdigest()
+    return dict(size=st.st_size, mtime_ns=st.st_mtime_ns, first_md5=first, last_md5=last)
+
+
+def extraction_start(video, bands):
+    return (video_fingerprint(video), file_md5(video), file_md5(bands))
 
 
 def code_md5():
@@ -101,44 +114,6 @@ def resolve(root, path, configs):
 
 
 
-_early = {}
-
-
-def start_early(path):
-    """Start verifying the stored source video while earlier pipeline stages run."""
-    try:
-        stored = Stored(path)
-        video = stored.data.get("video")
-        if not video:
-            return
-    except HomeKitCacheError:
-        return  # The home-kit stage loads the same file and raises the error.
-
-    from concurrent.futures import Future
-    future = Future()
-
-    def run():
-        try:
-            if sys.platform == "darwin" and os.path.isfile("/sbin/md5"):
-                p = subprocess.run(["/sbin/md5", "-q", str(video)], capture_output=True, text=True, check=True)
-                future.set_result(p.stdout.strip())
-            else:
-                future.set_result(file_md5(video))
-        except BaseException as e:
-            future.set_exception(e)
-
-    threading.Thread(target=run, daemon=True).start()
-    _early[os.path.abspath(path)] = (stored, video, future)
-
-
-class _EarlyHash:
-    def __init__(self, future):
-        self.future = future
-
-    def result(self):
-        return self.future.result()
-
-
 class Stored:
     def __init__(self, path):
         self.path = str(path)
@@ -151,13 +126,13 @@ class Stored:
             raise HomeKitCacheError(f"home-kit cache: cannot read {self.path}: {e}. Run extract_home_kit.py to create a new cache.") from e
         if not isinstance(self.data, dict) or self.data.get("format") != FORMAT:
             fail(f"unsupported format in {self.path}")
-        required = ("video_md5", "code_version", "code_md5", "bands_md5", "tracks_md5",
+        required = ("video_md5", "video_fingerprint", "restore_plan", "colour_model",  "code_version", "code_md5", "bands_md5", "tracks_md5",
                     "colour_samples", "jersey_requests_md5", "restored", "jersey_reads", "game")
         missing = [k for k in required if k not in self.data]
         if missing:
             fail(f"missing fields {missing} in {self.path}")
 
-    def validate(self, video, bands, game, video_hash=None):
+    def validate(self, video, bands, game):
         d = self.data
         if d["game"] != game:
             fail(f"game mismatch: cache is {d['game']!r}, current game is {game!r}")
@@ -165,9 +140,8 @@ class Stored:
             fail(f"code changed since cache was extracted (cache code version {d['code_version']})")
         if not video or not os.path.isfile(video):
             fail(f"source video not found: {video}")
-        actual = video_hash.result() if video_hash is not None else file_md5(video)
-        if d["video_md5"] != actual:
-            fail(f"source video md5 mismatch for {video}")
+        if d["video_fingerprint"] != video_fingerprint(video):
+            fail(f"source video fingerprint mismatch for {video}")
         if not bands or not os.path.isfile(bands) or d["bands_md5"] != file_md5(bands):
             fail(f"bands input mismatch for {bands}")
 
@@ -182,12 +156,14 @@ class Stored:
 
 
 def finish(T, video, bands, game, restored, capture, reads, before):
-    video_md5, bands_md5 = before
+    video_fp, video_md5, bands_md5 = before
     if "chosen" not in capture:
         fail("cannot extract: no colour model or source video")
-    if file_md5(video) != video_md5 or file_md5(bands) != bands_md5:
+    if file_md5(video) != video_md5 or video_fingerprint(video) != video_fp or file_md5(bands) != bands_md5:
         fail("source inputs changed during extraction")
     return dict(format=FORMAT, game=game, video=os.path.abspath(video), video_md5=video_md5,
+                video_fingerprint=video_fp, restore_plan=capture["restore_plan"],
+                colour_model=capture["colour_model"],
                 code_version=code_version(), code_md5=code_md5(),
                 bands_md5=bands_md5, tracks_md5=fingerprint(capture["chosen"]),
                 colour_samples=capture["colour_samples"],
@@ -197,7 +173,7 @@ def finish(T, video, bands, game, restored, capture, reads, before):
 
 def build(T, video, bands, game):
     import home_kit_hue as hk
-    before = (file_md5(video), file_md5(bands))
+    before = extraction_start(video, bands)
     capture, crops = {}, {}
     restored = hk.restore_home_kit(T, video, bands, jersey_cache=crops, capture=capture)
     reads = hk.read_restored_jerseys(T, video, restored, jersey_cache=crops)

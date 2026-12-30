@@ -245,16 +245,6 @@ def main():
     with open(cfg) as f:
         config = json.load(f)
     pipe = config["pipeline"]
-    if config.get("home_kit_cache"):
-        bundle = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = os.path.join(bundle, "src")
-        sys.path.insert(0, src)
-        try:
-            import home_kit_cache
-        finally:
-            sys.path.pop(0)
-        cache = config["home_kit_cache"]
-        home_kit_cache.start_early(cache if os.path.isabs(cache) else os.path.join(root, cache))
     p = lambda x: x if os.path.isabs(x) else os.path.join(root, x)
     here = os.path.dirname(os.path.abspath(__file__))
     base = p(pipe["kit_gate_data"])

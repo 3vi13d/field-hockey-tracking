@@ -390,8 +390,12 @@ def extend_stretches(stretches, samples, present):
 
 def restore_home_kit(T, video, bands_path, jersey_cache=None, stored=None, capture=None):
     """Relabel team B tracks whose lower-shirt hue/chroma matches the learned home kit."""
-    rows = np.load(bands_path)["rows"]
-    model = learn_shirt_chroma(rows)
+    if stored is not None:
+        model = stored.data["colour_model"]
+    else:
+        with np.load(bands_path) as bands_file:
+            rows = bands_file["rows"]
+        model = learn_shirt_chroma(rows)
     if model is None or not video:
         if stored is not None:
             from home_kit_cache import fail
@@ -429,27 +433,34 @@ def restore_home_kit(T, video, bands_path, jersey_cache=None, stored=None, captu
             capture["colour_samples"] = samples
             capture["chosen"] = chosen
     changed = []
-    restore_ids = set()
-    for tid, obs in chosen.items():
-        low = _median(samples[tid]["low"])
-        up = _median(samples[tid]["up"])
-        sock = _median(samples[tid]["sock"])
-        lows = samples[tid]["low"]
-        share = None
-        if lows:
-            share = float(np.mean([home_score(v, model) >= LOWER_SHARE_SCORE for _, v in lows]))
-        if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False), lower_share=share):
-            restore_ids.add(tid)
-    if jersey_cache is not None:
-        for key in [k for k in jersey_cache if k[1] not in restore_ids]:
-            del jersey_cache[key]
+    if stored is not None:
+        stretches = stored.data["restore_plan"]
+        restore_ids = set(stretches)
+    else:
+        restore_ids = set()
+        for tid, obs in chosen.items():
+            low = _median(samples[tid]["low"])
+            up = _median(samples[tid]["up"])
+            sock = _median(samples[tid]["sock"])
+            lows = samples[tid]["low"]
+            share = None
+            if lows:
+                share = float(np.mean([home_score(v, model) >= LOWER_SHARE_SCORE for _, v in lows]))
+            if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False), lower_share=share):
+                restore_ids.add(tid)
+        if jersey_cache is not None:
+            for key in [k for k in jersey_cache if k[1] not in restore_ids]:
+                del jersey_cache[key]
+        stretches = {}
+        for tid in restore_ids:
+            kept = home_stretches(samples[tid]["low"], model)
+            present = [fi for fi, _bb in chosen[tid]]
+            stretches[tid] = extend_stretches(kept, samples[tid]["low"], present)
+        if capture is not None:
+            capture["restore_plan"] = stretches
+            capture["colour_model"] = model
     if not restore_ids:
         return []
-    stretches = {}
-    for tid in restore_ids:
-        kept = home_stretches(samples[tid]["low"], model)
-        present = [fi for fi, _bb in chosen[tid]]
-        stretches[tid] = extend_stretches(kept, samples[tid]["low"], present)
     counts = {tid: 0 for tid in restore_ids}
     spans = {tid: [None, None] for tid in restore_ids}
     for fr in T["frames"]:

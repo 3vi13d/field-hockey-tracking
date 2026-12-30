@@ -100,21 +100,9 @@ def main(argv=None, extract_home_kit=None):
     ua = uk.parse(['--tracks', ra.tracks, '--drawn', ra.drawn, *argv[cut + 1:]])
     import home_kit_cache as hkc
     stored_home = None
-    video_pool = None
-    video_hash = None
     if extract_home_kit is None:
         cache_path = hkc.resolve(root, home_cache_path, [getattr(ua, 'game_config', None), getattr(ra, 'game_config', None)])
-        early_home = hkc._early.pop(cache_path, None)
-        video = getattr(ua, 'video', None)
-        if early_home is not None:
-            stored_home = early_home[0]
-        else:
-            stored_home = hkc.Stored(cache_path)
-        if early_home is not None and video and os.path.realpath(str(video)) == os.path.realpath(str(early_home[1])):
-            video_hash = hkc._EarlyHash(early_home[2])
-        else:
-            video_pool = ThreadPoolExecutor(1)
-            video_hash = video_pool.submit(hkc.file_md5, str(video)) if video else None
+        stored_home = hkc.Stored(cache_path)
     ball_pool = None
     if ball_path:
         # Read the ball inputs while the rules and umpire layers run.
@@ -156,10 +144,10 @@ def main(argv=None, extract_home_kit=None):
         jersey_cache = {}
         capture = {}
         if extract_home_kit is not None:
-            extraction_before = (hkc.file_md5(video), hkc.file_md5(bands))
+            extraction_before = hkc.extraction_start(video, bands)
             home_restored = hkh.restore_home_kit(T3, video, bands, jersey_cache=jersey_cache, capture=capture)
         else:
-            stored_home.validate(video, bands, ua.name, video_hash=video_hash)
+            stored_home.validate(video, bands, ua.name)
             home_restored = hkh.restore_home_kit(T3, video, bands, stored=stored_home)
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
@@ -224,8 +212,6 @@ def main(argv=None, extract_home_kit=None):
             f.write(json.dumps(T3))
         wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)
     finally:
-        if video_pool is not None:
-            video_pool.shutdown(wait=True)
         if ball_pool is not None:
             ball_pool.shutdown(wait=False)
         if gc_on:

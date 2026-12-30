@@ -262,12 +262,14 @@ class StoredHomeKitTest(unittest.TestCase):
         import pickle
         from unittest import mock
 
+        original_stat = os.stat(self.video)
         with open(self.video, "wb") as f:
             f.write(b"changed video")
-        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video md5 mismatch"):
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video fingerprint mismatch"):
             self.load()
         with open(self.video, "wb") as f:
             f.write(b"original video")
+        os.utime(self.video, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
 
         with mock.patch.object(self.hkc, "code_md5", return_value="different"):
             with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "code changed"):
@@ -296,25 +298,70 @@ class StoredHomeKitTest(unittest.TestCase):
             self.hkc.resolve(self.tmp.name, None, [])
 
 
-    def test_early_verification_accepts_current_video_and_refuses_stale_video(self):
+    def test_chain_config_selects_cache_and_pipeline_does_not_fully_hash_video(self):
         import json
+        from unittest import mock
         cfg = os.path.join(self.tmp.name, "chain_config.json")
         with open(cfg, "w") as f:
             json.dump({"home_kit_cache": self.cache}, f)
-        from unittest import mock
         with mock.patch.dict(os.environ, {"FHT_NAME_KIT_CONFIG": cfg}):
             self.assertEqual(self.hkc.resolve(self.tmp.name, None, []), self.cache)
-        for content, valid in ((b"original video", True), (b"changed video", False)):
-            with open(self.video, "wb") as f:
-                f.write(content)
-            self.hkc.start_early(self.cache)
-            s, _, future = self.hkc._early.pop(self.cache)
-            h = self.hkc._EarlyHash(future)
-            if valid:
-                s.validate(self.video, self.bands, "game", video_hash=h)
-            else:
-                with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video md5 mismatch"):
-                    s.validate(self.video, self.bands, "game", video_hash=h)
+
+        original = self.hkc.file_md5
+
+        def bands_only(path):
+            if str(path) == self.video:
+                raise AssertionError("pipeline fully hashed the source video")
+            return original(path)
+
+        with mock.patch.object(self.hkc, "file_md5", side_effect=bands_only):
+            self.load()
+        with open(self.video, "wb") as f:
+            f.write(b"changed video")
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video fingerprint mismatch"):
+            self.load()
+
+    def test_same_size_edited_video_is_refused(self):
+        import pickle
+        edge = self.hkc.VIDEO_EDGE_BYTES
+        original = bytes(edge * 3)
+        with open(self.video, "wb") as f:
+            f.write(original)
+        data = dict(self.data, video_md5=self.hkc.file_md5(self.video),
+                    video_fingerprint=self.hkc.video_fingerprint(self.video))
+        with open(self.cache, "wb") as f:
+            pickle.dump(data, f)
+        st = os.stat(self.video)
+        self.load()
+
+        cases = [
+            ("middle", edge + edge // 2, False),
+            ("beginning", 0, True),
+            ("end", len(original) - 1, True),
+        ]
+        for name, offset, restore_mtime in cases:
+            with self.subTest(location=name):
+                with open(self.video, "r+b") as f:
+                    f.seek(offset)
+                    f.write(b"\x01")
+                self.assertEqual(os.path.getsize(self.video), st.st_size)
+                # Ensure a distinct modification time even on filesystems with coarse timestamps.
+                mtime = st.st_mtime_ns if restore_mtime else st.st_mtime_ns + 1_000_000_000
+                os.utime(self.video, ns=(st.st_atime_ns, mtime))
+                with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video fingerprint mismatch"):
+                    self.load()
+                with open(self.video, "r+b") as f:
+                    f.seek(offset)
+                    f.write(b"\x00")
+                os.utime(self.video, ns=(st.st_atime_ns, st.st_mtime_ns))
+                self.load()
+
+        with open(self.video, "ab") as f:
+            f.write(b"x")
+        os.utime(self.video, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video fingerprint mismatch"):
+            self.load()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -204,6 +204,19 @@ def badge(img, text, x, y, col):
                 (0, 0, 0) if lum > 140 else (255, 255, 255), 1, cv2.LINE_AA)
 
 
+def draw_player_overlays(img, items, ball=None):
+    """Draw boxes first, then every player label, then the ball marker last, so boxes do not erase letters and labels do not hide the ball."""
+    for (x1, y1, x2, y2), text, col in items:
+        cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+    for (x1, y1, _, _), text, col in items:
+        badge(img, text, x1, y1, col)
+    if ball is not None:
+        x, y = int(round(ball[0])), int(round(ball[1]))
+        cv2.circle(img, (x, y), 13, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.circle(img, (x, y), 13, (0, 255, 255), 2, cv2.LINE_AA)
+        cv2.circle(img, (x, y), 3, (0, 255, 255), -1, cv2.LINE_AA)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", required=True)
@@ -295,6 +308,7 @@ def main():
             rows = tracks.get(i, [])
             players = [(j, t) for j, t in enumerate(rows) if t.get("conf", 1) >= a.min_conf]
             npl.append(len(players))
+            items = []
             for j, t in players:
                 if team_rows is not None and i in team_rows and j < len(team_rows[i]):
                     team = team_rows[i][j]
@@ -302,15 +316,11 @@ def main():
                     team = t.get("team", "B")
                 col = TEAMCOL.get(team, (245, 245, 245))
                 x1, y1, x2, y2 = [int(round(v)) for v in t["bbox"]]
-                cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
                 prof = resolve_track_profile(t, team, profiles_map)
-                badge(img, format_badge_text(team, t["track_id"], profile=prof, show_team_suffix=(profiles_map is not None), umpire_label=t.get("umpire_label")), x1, y1, col)
+                items.append(((x1, y1, x2, y2), format_badge_text(team, t["track_id"], profile=prof, show_team_suffix=(profiles_map is not None), umpire_label=t.get("umpire_label")), col))
             if b:
                 bdet += 1
-                x, y = int(round(b["ball"][0])), int(round(b["ball"][1]))
-                cv2.circle(img, (x, y), 13, (0, 0, 0), 4, cv2.LINE_AA)
-                cv2.circle(img, (x, y), 13, (0, 255, 255), 2, cv2.LINE_AA)
-                cv2.circle(img, (x, y), 3, (0, 255, 255), -1, cv2.LINE_AA)
+            draw_player_overlays(img, items, b["ball"] if b else None)
             hud = f"{a.title} | Players: {len(players)}" + (f" | Ball: {'detected' if b else '--'}" if a.ball else "")
             (tw, th), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 1)
             ov = img.copy(); cv2.rectangle(ov, (8, 8), (8 + tw + 16, 8 + th + 14), (0, 0, 0), -1)

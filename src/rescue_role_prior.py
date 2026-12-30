@@ -391,8 +391,12 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
         den = float(np.dot(axis, axis))
         if den < 1e-6:
             return False
-        score = float(np.dot(np.asarray(mid, float) - away, axis) / den)
-        return score >= 0.90
+        def chroma_score(ab):
+            if not np.isfinite(ab).all():
+                return None
+            return float(np.dot(np.asarray(ab, float) - away, axis) / den)
+        scores = [sc for sc in (chroma_score(mid), chroma_score(up)) if sc is not None]
+        return bool(scores) and max(scores) >= 0.90
 
     D_out = dict(D_map)
     used_in_frame = defaultdict(set)

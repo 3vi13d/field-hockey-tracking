@@ -377,6 +377,34 @@ def apply(T, D, rows):
             dem[k] = True
             moved.add(id(t))
 
+        # A short team B run that is entered from team A and returns to team A
+        # within a short gap is not a steady away stretch. Leave it team A so
+        # the track does not flip away and straight back. A short B run at the
+        # start of a track, with no team A before it, is left alone.
+        short_b_frames = 24
+        return_frames = 30
+        i = 0
+        while i < n:
+            if not dem[i]:
+                i += 1
+                continue
+            j = i
+            while j < n and dem[j]:
+                j += 1
+            prev_a = i > 0 and items[i - 1][1].get("team") == "A" and not items[i - 1][1].get("staff")
+            next_a = (
+                j < n
+                and items[j][1].get("team") == "A"
+                and not items[j][1].get("staff")
+                and items[j][0] - items[j - 1][0] <= return_frames
+            )
+            span = items[j - 1][0] - items[i][0]
+            if prev_a and next_a and span <= short_b_frames:
+                for p in range(i, j):
+                    dem[p] = False
+                    moved.discard(id(items[p][1]))
+            i = j
+
     for f in T["frames"]:
         fi = f["win_frame"]
         for t in f["tracks"]:

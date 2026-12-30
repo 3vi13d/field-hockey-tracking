@@ -44,18 +44,44 @@ def _dist(a, b):
 def _points(frames, H, valid, width):
     """Drawn ball points as (frame, position, in_pitch)."""
     s = FRAME_YD / float(width)
+    idx = [i for i, f in enumerate(frames) if f.get('ball')]
+    if H is None or not idx:
+        out = []
+        for i in idx:
+            b = frames[i]['ball']
+            p = _project(H, valid, i, b[0], b[1])
+            if p is not None:
+                out.append((i, p, True))
+            elif H is None:
+                out.append((i, (b[0] * s, b[1] * s), False))
+            else:
+                out.append((i, None, False))
+        return out
+    fi = np.asarray(idx)
+    xy = np.array([frames[i]['ball'] for i in idx], float)
+    inside = fi < len(H)
+    ok = np.zeros(len(fi), bool)
+    ok[inside] = np.asarray(valid)[fi[inside]].astype(bool)
+    M = np.zeros((len(fi), 3, 3))
+    M[inside] = H[fi[inside]]
+    x, y = xy[:, 0], xy[:, 1]
+    # Same operations, in the same order, as _project, so the points are bit-identical.
+    w = M[:, 2, 0] * x + M[:, 2, 1] * y + M[:, 2, 2]
+    good = ok & (np.abs(w) >= 1e-9) & np.isfinite(w)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        px = (M[:, 0, 0] * x + M[:, 0, 1] * y + M[:, 0, 2]) / w
+        py = (M[:, 1, 0] * x + M[:, 1, 1] * y + M[:, 1, 2]) / w
     out = []
-    for i, f in enumerate(frames):
-        b = f.get('ball')
-        if not b:
-            continue
-        p = _project(H, valid, i, b[0], b[1])
-        if p is not None:
-            out.append((i, p, True))
-        elif H is None:
-            out.append((i, (b[0] * s, b[1] * s), False))
+    for k, i in enumerate(idx):
+        if good[k]:
+            out.append((i, (float(px[k]), float(py[k])), True))
         else:
-            out.append((i, None, False))
+            b = frames[i]['ball']
+            p = _project(H, valid, i, b[0], b[1])
+            if p is not None:
+                out.append((i, p, True))
+            else:
+                out.append((i, None, False))
     return out
 
 

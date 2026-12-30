@@ -33,17 +33,26 @@ def project_many(H, fi, xy):
 
 
 def player_table(tracks, H, valid, want=None):
+    # One flat list of numbers converts to an array faster than a list of per-player tuples.
     rows = []
+    ap = rows.append
+    nh = len(H)
+    vl = np.asarray(valid, bool).tolist()
+    wl = None if want is None else np.asarray(want, bool).tolist()
     for f in tracks['frames']:
         i = f['win_frame']
-        if i >= len(H) or not valid[i] or (want is not None and not want[i]):
+        if i >= nh or not vl[i] or (wl is not None and not wl[i]):
             continue
         for t in f['tracks']:
             tm = t.get('team')
             if t.get('conf', 1.0) < 0.30 or (tm != 'A' and tm != 'B' and tm != 'gk'):
                 continue
             bb = t['bbox']
-            rows.append((i, t['track_id'], (bb[0] + bb[2]) * 0.5, bb[3], tm == 'A'))
+            ap(i)
+            ap(t['track_id'])
+            ap((bb[0] + bb[2]) * 0.5)
+            ap(bb[3])
+            ap(tm == 'A')
     R = np.array(rows, float).reshape(-1, 5)
     fi = R[:, 0].astype(int)
     P = project_many(H, fi, R[:, 2:4])
@@ -75,13 +84,17 @@ def attention(pt, fi, C):
     col = np.arange(m)
     mask = col[None] < cnt[:, None]
     j = np.minimum(idx[fi][:, None] + col[None], len(pt['P']) - 1)
-    D = C[:, None, :] - pt['P'][j]
-    d = np.where(mask, np.hypot(D[..., 0], D[..., 1]), np.inf)
+    # Same arithmetic as the 2-column form, done per coordinate with np.take, which is faster.
+    PP = pt['P']
+    dx = C[:, 0, None] - np.take(PP[:, 0], j)
+    dy = C[:, 1, None] - np.take(PP[:, 1], j)
+    d = np.where(mask, np.hypot(dx, dy), np.inf)
     near = np.minimum(d.min(1), 30.0)
     close_by = d < 8
-    A = pt['A'][j]
+    A = np.take(pt['A'], j)
     crowd = close_by.sum(1) + ((close_by & A).any(1) & (close_by & ~A).any(1))
-    cl = (D * pt['V'][j]).sum(2) / np.maximum(d, 1e-6)
+    VV = pt['V']
+    cl = (dx * np.take(VV[:, 0], j) + dy * np.take(VV[:, 1], j)) / np.maximum(d, 1e-6)
     close = np.where(d < 15, cl, 0).max(1)
     return near, crowd.astype(float), close
 
@@ -160,39 +173,61 @@ def viterbi(n, fi, P, S, fps):
     """States: 0 = no ball, then each candidate of the frame. A no-ball stretch shorter than CARRY
     frames remembers where the ball was, so the speed cap also holds across short gaps."""
     step = MAX_SPEED / fps
-    bounds = np.searchsorted(fi, np.arange(n + 1))
+    bounds = np.searchsorted(fi, np.arange(n + 1)).tolist()
     X, Y, Sc = P[:, 0].tolist(), P[:, 1].tolist(), S.tolist()
+    hyp = math.hypot
     back = [None] * n
     # hidden state carries (last candidate index, frames since)
     prev = [0.0]
-    prev_ids = []
-    carry = (-1, CARRY + 1)
-    carries = [None] * n
+    prev_start = 0
+    prev_len = 0
+    ci, cg = -1, CARRY + 1
     for i in range(n):
-        ids = range(bounds[i], bounds[i + 1])
+        s0 = bounds[i]
+        s1 = bounds[i + 1]
         hb, ha = prev[0], 0
-        for m in range(1, len(prev)):
-            if prev[m] - SWITCH > hb:
-                hb, ha = prev[m] - SWITCH, m
-        nc = (prev_ids[ha - 1], 1) if ha else (carry[0], carry[1] + 1)
+        m = 1
+        lp = len(prev)
+        while m < lp:
+            v = prev[m] - SWITCH
+            if v > hb:
+                hb, ha = v, m
+            m += 1
+        if ha:
+            nci, ncg = prev_start + ha - 1, 1
+        else:
+            nci, ncg = ci, cg + 1
         cur = [hb]
         bp = [ha]
-        ci, cg = carry
-        for c in ids:
-            x, y = X[c], Y[c]
-            best, arg = -1e18, 0
-            if ci < 0 or cg > CARRY or math.hypot(x - X[ci], y - Y[ci]) <= step * (cg + 1):
-                best = prev[0] - SWITCH
-            for m, p in enumerate(prev_ids):
-                d = math.hypot(x - X[p], y - Y[p])
-                if d <= step:
-                    v = prev[m + 1] - 0.6 * d
-                    if v > best:
-                        best, arg = v, m + 1
-            cur.append(best + Sc[c])
-            bp.append(arg)
+        p0 = prev[0]
+        if prev_len == 0:
+            for c in range(s0, s1):
+                if ci < 0 or cg > CARRY or hyp(X[c] - X[ci], Y[c] - Y[ci]) <= step * (cg + 1):
+                    cur.append(p0 - SWITCH + Sc[c])
+                else:
+                    cur.append(-1e18 + Sc[c])
+                bp.append(0)
+        else:
+            for c in range(s0, s1):
+                x, y = X[c], Y[c]
+                best, arg = -1e18, 0
+                if ci < 0 or cg > CARRY or hyp(x - X[ci], y - Y[ci]) <= step * (cg + 1):
+                    best = p0 - SWITCH
+                m = 0
+                while m < prev_len:
+                    p = prev_start + m
+                    d = hyp(x - X[p], y - Y[p])
+                    if d <= step:
+                        v = prev[m + 1] - 0.6 * d
+                        if v > best:
+                            best, arg = v, m + 1
+                    m += 1
+                cur.append(best + Sc[c])
+                bp.append(arg)
         back[i] = bp
-        prev, prev_ids, carry = cur, ids, nc
+        prev = cur
+        prev_start, prev_len = s0, s1 - s0
+        ci, cg = nci, ncg
     s = max(range(len(prev)), key=prev.__getitem__)
     path = np.full(n, -1)
     for i in range(n - 1, -1, -1):

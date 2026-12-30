@@ -89,6 +89,20 @@ def main(argv=None):
     sys.path.insert(0, root)
     import safe_output as wg
     ua = uk.parse(['--tracks', ra.tracks, '--drawn', ra.drawn, *argv[cut + 1:]])
+    ball_pool = None
+    if ball_path:
+        # Read the ball inputs while the rules and umpire layers run.
+        def _load_ball():
+            with open(ball_path) as f:
+                ball = json.load(f)
+            low = None
+            if cands_path:
+                with open(cands_path) as f:
+                    low = json.load(f)['frames']
+            z = np.load(ra.homography)
+            return ball, low, z
+        ball_pool = ThreadPoolExecutor(1)
+        ball_loading = ball_pool.submit(_load_ball)
     gc_on = gc.isenabled()
     gc.disable()
     try:
@@ -125,19 +139,17 @@ def main(argv=None):
             wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
         if ball_path:
             import ball_round_trip as brt
-            z = np.load(ra.homography)
-            with open(ball_path) as f:
-                ball = json.load(f)
+            ball, low, z = ball_loading.result()
             if cands_path:
                 import ball_plausibility as bp
-                with open(cands_path) as f:
-                    low = json.load(f)['frames']
                 fixed, name = bp.smooth(ball, low, T3, z['H_img_to_pitch_yd'], z['valid_mask']), 'ball_plausibility.json'
             else:
                 fixed, name = brt.fix_round_trips(ball, T3, z['H_img_to_pitch_yd'], z['valid_mask']), 'ball_round_trip.json'
             with wg.guarded_open(os.path.join(udir, name), 'w') as f:
                 f.write(json.dumps(fixed))
     finally:
+        if ball_pool is not None:
+            ball_pool.shutdown(wait=False)
         if gc_on:
             gc.enable()
     print(run)

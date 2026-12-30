@@ -152,6 +152,7 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
              "roster_team_mismatch", "gk_label_invalid", "gk_outside_circle", "keeper_missing_near_goal",
              "team_box_outside_pitch", "real_player_hidden", "roster_jersey_mismatch", "roster_name_duplicate",
              "tam_confirmed_number_share", "identity_switches_per_min", "umpire_identity_count",
+             "umpire_labels",
              "radar_orientation", "stationary_ball_0636", "lock_lost_ball", "propagated_name_conflict",
              "same_name_two_tracks", "tam_name_once_per_frame", "relink_speed", "rendered_names_visible",
              "drawn_regression_cases"]
@@ -265,6 +266,8 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
     checks["tam_confirmed_number_share"] = share
     checks["identity_switches_per_min"] = qc.check_identity_switches_per_min(tracks, fps)
     checks["umpire_identity_count"] = qc.check_umpire_identity(tracks)
+    from umpire_labels import check_umpire_labels
+    checks["umpire_labels"] = check_umpire_labels(tracks, teams)
 
     if not renderer_path or not os.path.isfile(renderer_path):
         checks["radar_orientation"] = fail("renderer source missing or not given")

@@ -121,6 +121,8 @@ def main(argv=None):
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
+        import umpire_labels
+        umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
         # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
         names_rep = dnt.apply(T3, D3, dnt.roster_names(root))

@@ -283,7 +283,7 @@ def distance(a, b, model):
     return float(np.sqrt((w * np.minimum(d[ok] ** 2, 16)).sum() / w.sum()))
 
 
-def conserve(D, base, kit_report, tracks, inputs):
+def conserve(D, base, kit_report, tracks, inputs, ctx=None):
     """Return (drawn payload, report)."""
     drawn = dict(D["drawn"])
     pieces, piece_of = base["pieces"], base["piece_of"]
@@ -1007,10 +1007,10 @@ def load_chain(root, drawn_path, homography):
     return base, _load_json(os.path.join(run, "clean_apply.json")), inputs
 
 
-def apply_from_chain(root, drawn_path, D, tracks, homography, loaded=None):
+def apply_from_chain(root, drawn_path, D, tracks, homography, loaded=None, ctx=None):
     """Run conservation on a dup3sd_b output, reading the chain outputs written beside it."""
     base, kit_report, inputs = loaded or load_chain(root, drawn_path, homography)
-    return conserve(D, base, kit_report, tracks, inputs)
+    return conserve(D, base, kit_report, tracks, inputs, ctx=ctx)
 
 
 def main(argv):

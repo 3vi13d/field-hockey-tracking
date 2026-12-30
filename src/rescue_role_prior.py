@@ -171,7 +171,7 @@ def _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers):
     return prior
 
 
-def rescue_and_role_prior(D, D_base, tracks, inputs, extra):
+def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
     wrapped = isinstance(D, dict) and "drawn" in D
     D_map = D["drawn"] if wrapped else D
     D_base = D_base["drawn"] if isinstance(D_base, dict) and "drawn" in D_base else D_base
@@ -228,15 +228,17 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra):
                                 crossing_frames[t1].add(fi)
                                 crossing_frames[t2].add(fi)
 
-    app = nc.Appearance(hair, kit, boxes_by_tid, kitrows)
-    pieces, piece_of = [], {}
-    for tid, flist in t_frames.items():
-        idx = len(pieces)
-        pieces.append({"tid": tid, "frames": flist})
-        for fi in flist:
-            piece_of[(tid, fi)] = idx
-
-    sigs, model = nc.learn_signatures(app, D_base, piece_of, pieces)
+    if nc_ctx and nc_ctx.get('app') is not None and nc_ctx.get('sigs') is not None:
+        app, sigs, model = nc_ctx['app'], nc_ctx['sigs'], nc_ctx['model']
+    else:
+        app = nc.Appearance(hair, kit, boxes_by_tid, kitrows)
+        pieces, piece_of = [], {}
+        for tid, flist in t_frames.items():
+            idx = len(pieces)
+            pieces.append({"tid": tid, "frames": flist})
+            for fi in flist:
+                piece_of[(tid, fi)] = idx
+        sigs, model = nc.learn_signatures(app, D_base, piece_of, pieces)
     sigs = {k: v for k, v in sigs.items() if k not in gk_numbers}
     role_prior = _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers)
 

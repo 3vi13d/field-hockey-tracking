@@ -108,7 +108,7 @@ def main(argv=None):
     gc_on = gc.isenabled()
     gc.disable()
     try:
-        with ThreadPoolExecutor(1) as loader:
+        with ThreadPoolExecutor(2) as loader:
             # Read the conservation inputs while the tracks load.
             loading = loader.submit(nc.load_chain, root, ra.drawn, ra.homography)
             extra_loading = loader.submit(rrp.load_extra, root, ra.drawn, ra.homography)
@@ -121,14 +121,15 @@ def main(argv=None):
             # The rules layer rarely moves the existing umpire boxes, so decode them ahead of time.
             req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(umpire_groups(T)).items()}
             early = (req, pool.submit(uk.read_frames, ua.video, req)) if req else None
-            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography, loaded)
+            nc_ctx = {}
+            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography, loaded, ctx=nc_ctx)
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
-        D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra)
+        D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra, nc_ctx=nc_ctx)
         import duplicate_box_suppress as dbs
         dup_rep = dbs.suppress(T3, D3)
         # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.

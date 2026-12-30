@@ -64,9 +64,45 @@ class HomeKitHueTest(unittest.TestCase):
             (30, np.array([6.0, -20.0])),
         ]
         kept = hk.home_stretches(samples, self.model)
-        self.assertEqual(kept, [(20, 30)])
+        self.assertEqual(kept, [(16, 30)])
         self.assertFalse(hk.frame_in_stretches(10, kept, samples))
         self.assertTrue(hk.frame_in_stretches(25, kept, samples))
+
+    def test_mixed_track_1594_opposition_start_stays_b(self):
+        # DN 1594: opposition samples, a time gap, then the blue home stretch.
+        # The last home sample is weak, and the blue frames sit just outside the samples.
+        samples = [
+            (9981, np.array([6.0, -16.0])),
+            (9986, np.array([-1.0, 12.0])),
+            (10009, np.array([16.0, -34.0])),
+            (10014, np.array([10.0, -37.0])),
+            (10019, np.array([12.0, -17.0])),
+            (10024, np.array([7.0, 3.0])),
+        ]
+        kept = hk.home_stretches(samples, self.model)
+        present = list(range(9981, 9989)) + list(range(10007, 10025))
+        kept = hk.extend_stretches(kept, samples, present)
+        self.assertEqual(kept, [(10007, 10024)])
+        for fi in range(9981, 9989):
+            self.assertFalse(hk.frame_in_stretches(fi, kept, samples))
+        for fi in (10007, 10008, 10020, 10024):
+            self.assertTrue(hk.frame_in_stretches(fi, kept, samples))
+
+    def test_weak_sample_does_not_split_home_stretch(self):
+        samples = [
+            (100, np.array([8.0, -28.0])),
+            (105, np.array([9.0, -30.0])),
+            (110, np.array([5.0, -2.0])),
+            (115, np.array([8.0, -26.0])),
+            (120, np.array([9.0, -24.0])),
+        ]
+        kept = hk.home_stretches(samples, self.model)
+        present = list(range(100, 121))
+        kept = hk.extend_stretches(kept, samples, present)
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(hk.frame_in_stretches(110, kept, samples))
+        self.assertTrue(hk.frame_in_stretches(100, kept, samples))
+        self.assertTrue(hk.frame_in_stretches(120, kept, samples))
 
 
 if __name__ == "__main__":

@@ -143,44 +143,136 @@ def _median(samples):
     return np.median(np.asarray(vals, float), axis=0)
 
 
-def home_stretches(samples, model):
-    """Contiguous sampled stretches whose lower shirt clearly matches the home kit.
+CLEAR_OPPOSITION_SCORE = 0.0
+GAP_FRAMES = 15
 
-    samples: list of (frame, lower_shirt_ab). A stretch is kept only when its own
-    median score and the share of clear home samples meet the track rule.
-    Frames between two kept samples stay in the stretch only if both ends match.
-    """
-    scored = []
-    for fi, ab in samples:
-        scored.append((int(fi), home_score(ab, model)))
-    stretches = []
+
+def _segments(samples):
+    """Split sampled frames into contiguous segments at a time gap."""
+    segs = []
     cur = []
-    for fi, score in scored:
-        if score >= LOWER_SHARE_SCORE:
-            cur.append((fi, score))
-        else:
+    prev = None
+    for item in samples:
+        fi = int(item[0])
+        if prev is not None and fi - prev > GAP_FRAMES:
             if cur:
-                stretches.append(cur)
-                cur = []
+                segs.append(cur)
+            cur = []
+        cur.append(item)
+        prev = fi
     if cur:
-        stretches.append(cur)
+        segs.append(cur)
+    return segs
+
+
+def _segment_is_home(seg, model):
+    if len(seg) < 2:
+        return False
+    scores = [home_score(ab, model) for _, ab in seg]
+    share = float(np.mean([sc >= LOWER_SHARE_SCORE for sc in scores]))
+    return float(np.median(scores)) >= MIN_LOWER_SCORE and share >= MIN_LOWER_SHARE
+
+
+def home_stretches(samples, model):
+    """Home-kit stretches within a track.
+
+    A time gap starts a new segment. Inside a segment, weak or ambiguous samples
+    stay inside a home stretch. A clear opposition sample (score at or below
+    CLEAR_OPPOSITION_SCORE) breaks the stretch. A piece is kept only when its
+    own median and clear-home share meet the track rule.
+
+    The returned span is extended through the frames between the kept samples
+    and the neighbouring clear opposition sample, without crossing that sample
+    and without crossing a time gap.
+    """
     kept = []
-    for st in stretches:
-        scores = [sc for _, sc in st]
-        share = float(np.mean([sc >= LOWER_SHARE_SCORE for sc in scores]))
-        if len(st) >= 2 and float(np.median(scores)) >= MIN_LOWER_SCORE and share >= MIN_LOWER_SHARE:
-            kept.append((st[0][0], st[-1][0]))
-        elif len(st) == 1 and scores[0] >= MIN_LOWER_SCORE and len(scored) <= 2:
-            kept.append((st[0][0], st[0][0]))
+    for seg in _segments(samples):
+        scored = [(int(fi), home_score(ab, model)) for fi, ab in seg]
+        pieces = []
+        cur = []
+        for fi, score in scored:
+            if score <= CLEAR_OPPOSITION_SCORE:
+                if cur:
+                    pieces.append(cur)
+                    cur = []
+            else:
+                cur.append((fi, score))
+        if cur:
+            pieces.append(cur)
+        for piece in pieces:
+            scores = [sc for _, sc in piece]
+            if len(piece) < 2:
+                continue
+            share = float(np.mean([sc >= LOWER_SHARE_SCORE for sc in scores]))
+            if float(np.median(scores)) < MIN_LOWER_SCORE or share < MIN_LOWER_SHARE:
+                continue
+            start, end = piece[0][0], piece[-1][0]
+            # Extend toward the neighbouring sample, stopping at clear opposition.
+            idx = {fi: i for i, (fi, _) in enumerate(scored)}
+            i0, i1 = idx[start], idx[end]
+            if i0 > 0:
+                prev_fi, prev_sc = scored[i0 - 1]
+                if prev_sc <= CLEAR_OPPOSITION_SCORE:
+                    start = prev_fi + 1
+                else:
+                    start = prev_fi
+            if i1 + 1 < len(scored):
+                next_fi, next_sc = scored[i1 + 1]
+                if next_sc <= CLEAR_OPPOSITION_SCORE:
+                    end = next_fi - 1
+                else:
+                    end = next_fi
+            else:
+                end = int(seg[-1][0])
+            if i0 == 0:
+                start = int(seg[0][0])
+            kept.append((start, end))
     return kept
 
 
 def frame_in_stretches(fi, stretches, samples):
-    """A frame belongs to a kept stretch from its first sampled frame through its last."""
+    """True when fi is inside a kept stretch, including frames between its samples."""
     for a, b in stretches:
         if a <= fi <= b:
             return True
     return False
+
+
+def extend_stretches(stretches, samples, present):
+    """Extend a kept stretch to the edge of its contiguous segment only.
+
+    Frames between the stretch bounds are already included. A stretch that
+    already reaches the first or last sample of its segment is extended to the
+    first or last contiguous track frame of that segment. It is not expanded
+    across a clear opposition break inside the segment.
+    """
+    if not stretches or not present:
+        return stretches
+    present = sorted(int(f) for f in present)
+    groups = []
+    cur = [present[0]]
+    for fi in present[1:]:
+        if fi - cur[-1] > 1:
+            groups.append(cur)
+            cur = [fi]
+        else:
+            cur.append(fi)
+    groups.append(cur)
+    sample_frames = [int(fi) for fi, _ in samples]
+    out = []
+    for a, b in stretches:
+        na, nb = a, b
+        for g in groups:
+            if not (g[0] <= a and b <= g[-1]):
+                continue
+            seg_samples = [fi for fi in sample_frames if g[0] <= fi <= g[-1]]
+            if seg_samples and a <= seg_samples[0]:
+                na = g[0]
+            if seg_samples and b >= seg_samples[-1]:
+                nb = g[-1]
+            break
+        out.append((na, nb))
+    return out
 
 
 def restore_home_kit(T, video, bands_path):
@@ -228,11 +320,8 @@ def restore_home_kit(T, video, bands_path):
     stretches = {}
     for tid in restore_ids:
         kept = home_stretches(samples[tid]["low"], model)
-        if not kept:
-            # Whole-track rule passed, but no contiguous clear stretch. Keep the track.
-            lows = samples[tid]["low"]
-            kept = [(lows[0][0], lows[-1][0])] if lows else []
-        stretches[tid] = kept
+        present = [fi for fi, _bb in obs]
+        stretches[tid] = extend_stretches(kept, samples[tid]["low"], present)
     counts = {tid: 0 for tid in restore_ids}
     spans = {tid: [None, None] for tid in restore_ids}
     for fr in T["frames"]:

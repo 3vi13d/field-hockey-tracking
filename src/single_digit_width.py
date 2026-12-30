@@ -95,9 +95,12 @@ def choose_fallback(rows, track_reads=()):
     check does not already have two strong reads. Those pieces failed spacing,
     not width, and must stay unnamed by this stage.
     """
-    if choose(rows) is not None:
-        return None
-    if current_strong_count(rows) >= 2:
+    original = _digit_stats(rows, geom_ok)
+    accepted = [d for d, (_, strong, spaced) in original.items()
+                if d in ROSTER_SINGLE and len(strong) >= 2]
+    # Two strong original reads prevent fallback, whether or not the original
+    # check named the piece.
+    if accepted:
         return None
     ok = []
     for d, (frames, strong, spaced) in _digit_stats(rows, height_ok).items():
@@ -153,7 +156,7 @@ class FallbackKit:
 
     def __init__(self, rows, teams, drawn):
         home, away = [], []
-        step = max(1, len(rows) // 40000)
+        step = max(1, len(rows) // 10000)
         for i in range(0, len(rows), step):
             key = (int(rows[i, 0]), int(rows[i, 1]))
             team = teams.get(key)

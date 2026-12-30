@@ -69,6 +69,12 @@ class FallbackKitAndVisibilityTests(unittest.TestCase):
             for r in rs:
                 r["geom"]["width_ratio"] = .15
 
+        for r in rs:
+            r["tid"] = 1
+            g = r["geom"]
+            g.pop("box_w", None)
+            g.pop("box_h", None)
+
         def visible(fi, tid):
             return conf.get((fi, tid), 0) >= .30 and team.get((fi, tid)) != "staff"
 
@@ -79,7 +85,7 @@ class FallbackKitAndVisibilityTests(unittest.TestCase):
                   D=dict(pieces={0: dict(tid=1, start=100, end=130, frames=frames)}),
                   base=dict(drawn), drawn=drawn, R=R, pr={0: [i for i, r in enumerate(rows) if r[1] == 1]},
                   team=team, conf=conf, suppressed=set(), visible=visible,
-                  by_piece={0: rs}, track_reads=defaultdict(list),
+                  by_piece={0: rs}, boxes={(r['frame'], 1): [0, 0, 30, 100] for r in rs}, track_reads=defaultdict(list),
                   kit={0: ("A", "A")}, byf=defaultdict(set),
                   lab=lambda v: None if v is None else str(v[0] if isinstance(v, tuple) else v))
         # Include imports and helper definitions that precede the naming loop.

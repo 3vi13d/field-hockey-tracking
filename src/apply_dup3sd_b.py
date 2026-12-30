@@ -16,7 +16,7 @@ def lab(v):
 def src_of(v):
     return v[1] if isinstance(v, tuple) and len(v) > 1 else None
 
-from single_digit_width import FallbackKit, choose, choose_piece
+from single_digit_width import FALLBACK_MIN_STRONG, FallbackKit, choose, choose_fallback, choose_piece
 
 def team_lab(X, part):
     mu = np.array(part['mu']); sd = np.array(part['sd']); C = np.array(part['centres']); tc = np.array(part['team'])
@@ -84,30 +84,45 @@ kit = PieceKit(pr)
 Grows = json.load(open(f'{ROOT}/v6_6/work/digit_geometry.json'))
 extra_path = f'{ROOT}/digit_geom_missing_20261228_211259/missing_geom_{G}.json'
 extra = json.load(open(extra_path)) if __import__('os').path.exists(extra_path) else {'rows': []}
-boxes = {}
-for f in T['frames']:
-    for t in f['tracks']:
-        boxes[(f['win_frame'], t['track_id'])] = t['bbox']
-
 by_piece = defaultdict(list)
 for r in list(Grows) + list(extra.get('rows') or []):
     p = piece_of.get((int(r['tid']), int(r['frame'])))
-    if p is None:
-        continue
-    gm = r.get('geom')
-    bb = boxes.get((int(r['frame']), int(r['tid'])))
-    if gm is not None and bb is not None:
-        gm = dict(gm)
-        gm['box_w'] = bb[2] - bb[0]
-        gm['box_h'] = bb[3] - bb[1]
-        r = dict(r, geom=gm)
-    by_piece[p].append(r)
+    if p is not None:
+        by_piece[p].append(r)
 
-reads_for_conflict = pickle.load(open(f'{ROOT}/v6_9/work/digit_reads.pkl', 'rb'))
+# Fallback inputs are built only when an original check leaves a piece unnamed.
+boxes = None
 track_reads = defaultdict(list)
-for (tid, fi), rr in reads_for_conflict.items():
-    for txt, cf in rr:
-        track_reads[int(tid)].append((str(txt), float(cf)))
+
+def fallback_rows(p, rows):
+    global boxes
+    if len(rows) < FALLBACK_MIN_STRONG:
+        return rows
+    if boxes is None:
+        wanted = {(int(r['frame']), int(r['tid'])) for rs in by_piece.values() for r in rs}
+        boxes = {}
+        for f in T['frames']:
+            fi = f['win_frame']
+            for t in f['tracks']:
+                key = (fi, t['track_id'])
+                if key in wanted:
+                    boxes[key] = t['bbox']
+        reads_for_conflict = pickle.load(open(f'{ROOT}/v6_9/work/digit_reads.pkl', 'rb'))
+        for (tid, fi), rr in reads_for_conflict.items():
+            for txt, cf in rr:
+                track_reads[int(tid)].append((str(txt), float(cf)))
+    out = []
+    for r in rows:
+        gm = r.get('geom')
+        bb = boxes.get((int(r['frame']), int(r['tid'])))
+        if gm is not None and bb is not None:
+            gm = dict(gm)
+            gm['box_w'] = bb[2] - bb[0]
+            gm['box_h'] = bb[3] - bb[1]
+            r = dict(r, geom=gm)
+        out.append(r)
+    by_piece[p] = out
+    return out
 
 byf = defaultdict(set)
 for (fi, tid), v in drawn.items():
@@ -119,7 +134,11 @@ digit_log = []
 fallback_kit = None
 for p, rows in by_piece.items():
     s = D['pieces'][p]
-    digit = choose_piece(rows, track_reads.get(int(s['tid']), ()))
+    digit = choose(rows)
+    fallback = digit is None
+    if fallback:
+        rows = fallback_rows(p, rows)
+        digit = choose_fallback(rows, track_reads.get(int(s['tid']), ()))
     if digit is None:
         continue
     labels = {lab(drawn.get((fi, s['tid']))) for fi in s['frames']}
@@ -132,7 +151,6 @@ for p, rows in by_piece.items():
         rec['why'] = 'kit not shirt A and sock A'
         digit_log.append(rec)
         continue
-    fallback = choose(rows) is None
     if fallback:
         if fallback_kit is None:
             fallback_kit = FallbackKit(R, team, base)

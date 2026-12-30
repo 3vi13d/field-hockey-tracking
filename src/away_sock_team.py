@@ -220,51 +220,118 @@ def _in_stretch(fi, stretches):
     return any(a <= fi <= b for a, b in stretches)
 
 
+def _classified_index(rows, kit):
+    """Classify stored band rows together and index tracks with enough away samples.
+
+    Only tracks with at least MIN_STRETCH_BOXES away samples are indexed.
+    The last row for a frame and track wins, as in _index.
+    """
+    arr = np.asarray(rows, dtype=float)
+    if not len(arr):
+        return {}, set()
+    finite = np.isfinite(arr[:, 4:7]).all(axis=1) & np.isfinite(arr[:, 10:13]).all(axis=1)
+    quality = (arr[:, 3] != 1) & finite
+
+    shirt_a = arr[:, 5]
+    sock_a = arr[:, 11]
+    sock_b = arr[:, 12]
+    home_shirt = kit["A"]["shirt_a"]
+    away_shirt = kit["B"]["shirt_a"]
+    home_sock = np.asarray(kit["A"]["sock"], float)
+    away_sock = np.asarray(kit["B"]["sock"], float)
+
+    blue_cut = home_sock[1] + SOCK_B_BLUE_FRACTION * (away_sock[1] - home_sock[1])
+    home_socks = (sock_b <= blue_cut) & (np.abs(sock_b - home_sock[1]) <= np.abs(sock_b - away_sock[1]))
+    lower_home = (np.isfinite(arr[:, 7:10]).all(axis=1)
+                  & (arr[:, 9] <= LOWER_HOME_B) & (arr[:, 8] >= LOWER_HOME_A))
+    home = home_socks | lower_home | (np.abs(shirt_a - home_shirt) < np.abs(shirt_a - away_shirt))
+    away = ((shirt_a <= away_shirt + SHIRT_AWAY_FRACTION * (float(home_shirt) - float(away_shirt)))
+            & (sock_a >= float(home_sock[0]) + SOCK_A_FRACTION * (float(away_sock[0]) - float(home_sock[0])))
+            & ~home_socks)
+    # 0 = weak, 1 = home, 2 = away
+    labels = np.zeros(len(arr), dtype=np.int8)
+    labels[quality & home] = 1
+    labels[quality & ~home & away] = 2
+
+    # Restrict all work to tracks that could possibly reach the minimum away length.
+    away_tracks, counts = np.unique(arr[labels == 2, 1].astype(np.int64), return_counts=True)
+    candidate = set(away_tracks[counts >= MIN_STRETCH_BOXES].tolist())
+    if not candidate:
+        return {}, set()
+
+    tracks = arr[:, 1].astype(np.int64)
+    mask = np.isin(tracks, np.fromiter(candidate, dtype=np.int64, count=len(candidate)))
+    selected = np.flatnonzero(mask)
+    frames = arr[selected, 0].astype(np.int64).tolist()
+    tids = tracks[selected].tolist()
+    labs = labels[selected].tolist()
+    # Keep weak entries here so a later weak duplicate replaces an earlier sample.
+    names = ("weak", "home", "away")
+    index = dict(zip(zip(frames, tids), map(names.__getitem__, labs)))
+    return index, candidate
+
+
 def apply(T, D, rows):
     """Move matching team A boxes to team B and drop their Tam names. Returns a report."""
     kit = learn_kit_colours(rows)
     report = dict(moved_boxes=0, cleared_names=0, tracks=[], applied=bool(kit and away_socks_are_distinct(kit)))
     if not report["applied"]:
         return report
-    index = _index(rows)
+    index, candidate = _classified_index(rows, kit)
     drawn = D.get("drawn") if isinstance(D, dict) else None
+    if not candidate:
+        return report
     tracks = set()
     by_track = {}
     for f in T["frames"]:
         fi = f["win_frame"]
         for t in f["tracks"]:
-            by_track.setdefault(t["track_id"], []).append((fi, t))
-    stretches_of = {}
+            tid = t["track_id"]
+            if tid in candidate:
+                items = by_track.get(tid)
+                if items is None:
+                    by_track[tid] = [(fi, t)]
+                else:
+                    items.append((fi, t))
+
+    get = index.get
+    moved = set()
     for tid, items in by_track.items():
         items.sort(key=lambda x: x[0])
         samples = []
         for fi, t in items:
-            if t.get("team") != "A" or _role(t) in ("umpire", "gk", "other", "staff"):
+            if t.get("team") != "A" or t.get("staff"):
                 samples.append((fi, "home"))
-                continue
-            samples.append((fi, classify_sample(index.get((fi, tid)), kit)))
-        stretches_of[tid] = away_stretches(samples)
+            else:
+                samples.append((fi, get((fi, tid), "weak")))
+        kept = away_stretches(samples)
+        if not kept:
+            continue
+        k = 0
+        for (fi, t), (_, label) in zip(items, samples):
+            while k < len(kept) and kept[k][1] < fi:
+                k += 1
+            if k == len(kept):
+                break
+            if kept[k][0] <= fi and label != "home":
+                moved.add(id(t))
+
     for f in T["frames"]:
         fi = f["win_frame"]
         for t in f["tracks"]:
-            if t.get("team") != "A":
-                continue
-            if _role(t) in ("umpire", "gk", "other", "staff"):
-                continue
             tid = t["track_id"]
-            if not _in_stretch(fi, stretches_of.get(tid, [])):
+            if tid not in candidate or id(t) not in moved:
                 continue
-            label = classify_sample(index.get((fi, tid)), kit)
-            if label == "home":
+            if t.get("team") != "A" or t.get("staff"):
                 continue
             t["team"] = "B"
             t["away_sock_demoted"] = True
             report["moved_boxes"] += 1
-            tracks.add(int(t["track_id"]))
+            tracks.add(int(tid))
             if _clear_name(t):
                 report["cleared_names"] += 1
-            if drawn is not None and _drawn_named(drawn.get((fi, t["track_id"]))):
-                drawn[(fi, t["track_id"])] = None
+            if drawn is not None and _drawn_named(drawn.get((fi, tid))):
+                drawn[(fi, tid)] = None
                 report["cleared_names"] += 1
     report["tracks"] = sorted(tracks)
     return report

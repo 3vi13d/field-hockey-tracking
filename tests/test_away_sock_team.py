@@ -113,5 +113,31 @@ class AwaySockTeamTest(unittest.TestCase):
         self.assertEqual(ast.violations(T, D, np.vstack(rows)), [])
 
 
+    def test_vectorized_index_matches_sample_classification(self):
+        rng = np.random.default_rng(15)
+        rows = np.repeat(band_rows()[:1], 200, axis=0)
+        rows[:, 0] = np.arange(200)
+        rows[:120, 4:7] = (141, 3, -10)
+        rows[:120, 7:10] = (90, 2, 0)
+        rows[:120, 10:13] = (78, 25, 0)
+        rows[120:, 4:13] += rng.normal(0, 18, size=(80, 9))
+        rows[::17, 3] = 1
+        rows[::19, 4:7] = np.nan
+        rows[1, 1] = 1
+        duplicate = rows[2:3].copy()
+        duplicate[:, 3] = 1
+        rows = np.vstack([rows, duplicate])
+        kit = ast.learn_kit_colours(band_rows())
+        index, candidate = ast._classified_index(rows, kit)
+        original = ast._index(rows)
+        self.assertEqual(candidate, {1})
+        labels = set()
+        for key, row in original.items():
+            expected = ast.classify_sample(row, kit)
+            labels.add(expected)
+            self.assertEqual(index.get(key, "weak"), expected, key)
+        self.assertEqual(labels, {"weak", "home", "away"})
+
+
 if __name__ == "__main__":
     unittest.main()

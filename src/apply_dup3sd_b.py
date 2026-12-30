@@ -16,28 +16,7 @@ def lab(v):
 def src_of(v):
     return v[1] if isinstance(v, tuple) and len(v) > 1 else None
 
-def geom_ok(g):
-    if not g or g.get('rel_cx') is None or g.get('width_ratio') is None:
-        return False
-    return 0.22 <= g['rel_cx'] <= 0.78 and g['aspect'] <= 0.82 and g['width_ratio'] <= 0.22
-
-ROSTER_SINGLE = {'1', '2', '3', '4', '5', '6', '8', '9'}
-
-def choose(rows):
-    by = defaultdict(list)
-    for r in rows:
-        by[str(r['digit'])].append(r)
-    ok = []
-    for d, rs in by.items():
-        if d not in ROSTER_SINGLE:
-            continue
-        good = [r for r in rs if geom_ok(r['geom'])]
-        frames = sorted({r['frame'] for r in good})
-        strong = sorted({r['frame'] for r in good if float(r['cf']) >= 0.95})
-        spaced = len(frames) >= 2 and frames[-1] - frames[0] >= 15
-        if len(strong) >= 2 and not spaced:
-            ok.append(d)
-    return ok[0] if len(ok) == 1 else None
+from single_digit_width import choose, choose_piece
 
 def team_lab(X, part):
     mu = np.array(part['mu']); sd = np.array(part['sd']); C = np.array(part['centres']); tc = np.array(part['team'])
@@ -105,12 +84,30 @@ kit = PieceKit(pr)
 Grows = json.load(open(f'{ROOT}/v6_6/work/digit_geometry.json'))
 extra_path = f'{ROOT}/digit_geom_missing_20261228_211259/missing_geom_{G}.json'
 extra = json.load(open(extra_path)) if __import__('os').path.exists(extra_path) else {'rows': []}
+boxes = {}
+for f in T['frames']:
+    for t in f['tracks']:
+        boxes[(f['win_frame'], t['track_id'])] = t['bbox']
+
 by_piece = defaultdict(list)
 for r in list(Grows) + list(extra.get('rows') or []):
     p = piece_of.get((int(r['tid']), int(r['frame'])))
     if p is None:
         continue
+    gm = r.get('geom')
+    bb = boxes.get((int(r['frame']), int(r['tid'])))
+    if gm is not None and bb is not None:
+        gm = dict(gm)
+        gm['box_w'] = bb[2] - bb[0]
+        gm['box_h'] = bb[3] - bb[1]
+        r = dict(r, geom=gm)
     by_piece[p].append(r)
+
+reads_for_conflict = pickle.load(open(f'{ROOT}/v6_9/work/digit_reads.pkl', 'rb'))
+track_reads = defaultdict(list)
+for (tid, fi), rr in reads_for_conflict.items():
+    for txt, cf in rr:
+        track_reads[int(tid)].append((str(txt), float(cf)))
 
 byf = defaultdict(set)
 for (fi, tid), v in drawn.items():
@@ -120,10 +117,10 @@ for (fi, tid), v in drawn.items():
 
 digit_log = []
 for p, rows in by_piece.items():
-    digit = choose(rows)
+    s = D['pieces'][p]
+    digit = choose_piece(rows, track_reads.get(int(s['tid']), ()))
     if digit is None:
         continue
-    s = D['pieces'][p]
     labels = {lab(drawn.get((fi, s['tid']))) for fi in s['frames']}
     rec = dict(piece=p, tid=s['tid'], start=s['start'], end=s['end'], digit=digit, kit=[None if x is None else str(x) for x in kit.get(p, (None, None))])
     if labels - {None}:

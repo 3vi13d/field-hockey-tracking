@@ -140,6 +140,13 @@ def main(argv=None):
                "--out", str(film_out), "--run-dir", str(run)]
         if game == "mc":
             cmd += ["--mc-root", root]
+        renderer = qa_value("--renderer")
+        layout = g.get("label_layout")
+        if layout:
+            for lp in (layout if isinstance(layout, list) else [layout]):
+                cmd += ["--label-layout", absolute(lp)]
+        elif renderer and os.path.isfile(absolute(renderer)) and "def place_labels(" not in Path(absolute(renderer)).read_text():
+            cmd += ["--legacy-label-positions"]
         fg = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
         film = read(film_out) if film_out.is_file() else None
         problems = evaluate_film(game, film, cfg["required"][game])

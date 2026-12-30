@@ -343,7 +343,10 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
     elif profiles is None:
         checks["rendered_names_visible"] = fail(f"player profiles {p_err}")
     else:
-        rn = qc.check_rendered_names_visible(tracks, video, source, profiles_map)
+        needs_layout = bool(renderer_path and os.path.isfile(renderer_path) and
+                            "def place_labels(" in Path(renderer_path).read_text())
+        rn = qc.check_rendered_names_visible(tracks, video, source, profiles_map,
+                                             legacy_label_positions=not needs_layout)
         if rn.get("sampled", 0) == 0 and rn.get("status") == "PASS":
             rn = dict(rn, status="FAIL", reason="no confirmed named tracks to sample")
         checks["rendered_names_visible"] = rn

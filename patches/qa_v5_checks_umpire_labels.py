@@ -418,7 +418,8 @@ def _confirmed_badge(t, profiles):
     return "#%s %s" % (prof['jersey_number'], prof['player_name']), "#%s A" % t['track_id']
 
 
-def check_rendered_names_visible(tracks, video, source=None, profiles=None, n_samples=10, min_named_frac=0.8):
+def check_rendered_names_visible(tracks, video, source=None, profiles=None, n_samples=10, min_named_frac=0.8,
+                                 label_layout=None, legacy_label_positions=True):
     """FAIL if confirmed roster names in tracks.json are not drawn on the rendered video.
 
     Samples up to n_samples frames spread across the video, and for each confirmed named Team A box that is
@@ -427,6 +428,26 @@ def check_rendered_names_visible(tracks, video, source=None, profiles=None, n_sa
     of the bare badge ("#13 A"); a bare badge stops at that width. Pixel test only, no OCR.
     """
     import cv2
+    import json
+    import os
+    layout = None
+    if label_layout is not None or os.path.isfile(str(video) + ".labels.json"):
+        paths = label_layout if label_layout is not None else [str(video) + ".labels.json"]
+        if isinstance(paths, (str, os.PathLike)):
+            paths = [paths]
+        layout = {}
+        layout_size = None
+        for path in paths:
+            if isinstance(path, dict):
+                data = path
+            else:
+                with open(path) as f:
+                    data = json.load(f)
+            layout_size = data.get("source_size")
+            for key, rows in data["frames"].items():
+                layout[int(key)] = rows
+    elif not legacy_label_positions:
+        return dict(status='FAIL', sampled=0, named=0, problems=['label layout missing'], rule='FAIL if the rendered label layout is missing')
     frames = tracks["frames"] if isinstance(tracks, dict) else tracks
     by_frame = {int(f.get("win_frame", f.get("frame", i))): f.get("tracks", []) for i, f in enumerate(frames)}
     rule = ('FAIL if fewer than %d%% of sampled confirmed-name badges on the rendered video are drawn at the '
@@ -462,21 +483,15 @@ def check_rendered_names_visible(tracks, video, source=None, profiles=None, n_sa
         y0 = max(0, y1 - 20)
         return (x1, y0, x1 + w, y0 + 20)
 
-    def clean(t, lab, rows):
+    def clean(t, lab, rows, fi=None):
         wn, wb = _badge_w(lab[0]), _badge_w(lab[1])
+        if layout is not None:
+            for row in layout.get(fi, []):
+                if row[0] == t['track_id']:
+                    return wn, wb, int(row[1]), int(row[2]), int(row[4])
+            return wn, wb, None, None, None
         x1, y1 = [int(round(v)) for v in t['bbox'][:2]]
-        if y1 - 20 < 2 or x1 < 0 or x1 + wn + 2 > src_w or wn < wb + 25:
-            return None
-        rect = badge_rect(t, wn + 4)
-        if _hits(rect, hud) or _hits(rect, radar) or _hits(rect, title):
-            return None
-        for o in rows:
-            if o is t:
-                continue
-            ox1, oy1, ox2, oy2 = [int(round(v)) for v in o['bbox']]
-            if _hits(rect, (ox1 - 2, oy1 - 2, ox2 + 2, oy2 + 2)) or _hits(rect, badge_rect(o, 220)):
-                return None
-        return wn, wb
+        return wn, wb, x1, max(0, y1 - 20), y1
 
     n_frames = len(frames)
     chosen = []
@@ -485,7 +500,7 @@ def check_rendered_names_visible(tracks, video, source=None, profiles=None, n_sa
         for d in range(0, 600):
             found = None
             for fi in (target + d, target - d):
-                if fi in cands and fi not in chosen and any(clean(t, lab, rows) for t, lab, rows in cands[fi]):
+                if fi in cands and fi not in chosen and any(clean(t, lab, rows, fi) for t, lab, rows in cands[fi]):
                     found = fi
                     break
             if found is not None:
@@ -503,25 +518,24 @@ def check_rendered_names_visible(tracks, video, source=None, profiles=None, n_sa
         if not ok:
             continue
         for t, lab, rows in cands[fi]:
-            cw = clean(t, lab, rows)
-            if not cw:
+            cw = clean(t, lab, rows, fi)
+            wn, wb, x1, y0, y1 = cw
+            if x1 is None:
+                samples.append(dict(frame=fi, track_id=t['track_id'], expected=lab[0], bare=lab[1],
+                                    name_portion_blue=0.0, name_portion_text=0.0, result='bare_or_missing',
+                                    reason='no exported label position'))
                 continue
-            wn, wb = cw
-            x1, y1 = [int(round(v)) for v in t['bbox'][:2]]
             X = lambda v: int(round(v * sx))
             Y = lambda v: int(round(v * sy))
-            y0 = max(0, y1 - 20)
-            seg = im[Y(y0 + 2):Y(y1 - 2), X(x1 + wb + 3):X(x1 + wn - 3)]
-            left = im[Y(y0 + 2):Y(y1 - 2), X(x1 + 2):X(x1 + wb - 2)]
-            if seg.size == 0 or left.size == 0:
-                continue
-            left_blue = float(blue(left).mean())
-            if left_blue < 0.35:
-                continue  # no badge visible here (occluded), not usable
-            name_blue = float(blue(seg).mean())
-            bright = float((seg.min(axis=2) > 170).mean())
-            named = name_blue >= 0.45 and bright > 0.03
+            outside = x1 < 0 or y0 < 0 or x1 + wn > src_w or y1 > src_h
+            seg = im[max(0, Y(y0 + 2)):max(0, Y(y1 - 2)), max(0, X(x1 + wb + 3)):max(0, X(x1 + wn - 3))]
+            left = im[max(0, Y(y0 + 2)):max(0, Y(y1 - 2)), max(0, X(x1 + 2)):max(0, X(x1 + wb - 2))]
+            left_blue = float(blue(left).mean()) if left.size else 0.0
+            name_blue = float(blue(seg).mean()) if seg.size else 0.0
+            bright = float((seg.min(axis=2) > 170).mean()) if seg.size else 0.0
+            named = (not outside and left_blue >= 0.35 and name_blue >= 0.45 and bright > 0.03)
             samples.append(dict(frame=fi, track_id=t['track_id'], expected=lab[0], bare=lab[1],
+                                label_xy=[x1, y0],
                                 name_portion_blue=round(name_blue, 3), name_portion_text=round(bright, 3),
                                 result='named' if named else 'bare_or_missing'))
     cap.release()

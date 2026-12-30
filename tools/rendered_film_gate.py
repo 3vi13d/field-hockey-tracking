@@ -84,10 +84,48 @@ def blue_mask(px):
     return (b > 140) & (b - g > 50) & (b - r > 80)
 
 
-def measured_badge_width(img, t, sx, sy):
-    """Width in source pixels of the blue badge drawn above the box, or None if no badge is visible."""
-    x1, y1 = [int(round(v)) for v in t["bbox"][:2]]
-    y0 = max(0, y1 - 20)
+def load_label_layout(paths):
+    """Merge layout files written by the renderer: film frame -> list of [track_id, x0, y0, x1, y1, text]."""
+    frames = {}
+    size = None
+    for path in paths:
+        with open(path) as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("frames"), dict):
+            raise SystemExit(f"invalid label layout: {path}")
+        if size is not None and data.get("source_size") != size:
+            raise SystemExit(f"label layout frame sizes differ: {path}")
+        size = data.get("source_size")
+        for fi, rows in data["frames"].items():
+            key = int(fi)
+            if key in frames and frames[key] != rows:
+                raise SystemExit(f"conflicting label layouts for frame {fi}: {path}")
+            frames[key] = rows
+    return dict(frames=frames, source_size=size or [1920, 1080])
+
+
+def label_position(film, t):
+    """Top-left of the label the renderer drew for this box, in source pixels."""
+    layout = getattr(film, "layout", None)
+    if layout is None:
+        x1, y1 = [int(round(v)) for v in t["bbox"][:2]]
+        return x1, max(0, y1 - 20), y1
+    for row in layout["frames"].get(int(t["_frame"]), []):
+        if row[0] == t["track_id"]:
+            return int(row[1]), int(row[2]), int(row[4])
+    return None
+
+
+def measured_badge_width(img, t, sx, sy, film=None):
+    """Width in source pixels of the blue badge drawn for this box, or None if no badge is visible."""
+    if film is not None and getattr(film, "layout", None) is not None:
+        pos = label_position(film, t)
+        if pos is None:
+            return None
+        x1, y0, y1 = pos
+    else:
+        x1, y1 = [int(round(v)) for v in t["bbox"][:2]]
+        y0 = max(0, y1 - 20)
     X = lambda v: int(round(v * sx))
     Y = lambda v: int(round(v * sy))
     band = img[Y(y0 + 3):Y(y1 - 3), X(max(0, x1)):X(x1 + 320)]
@@ -132,9 +170,10 @@ def film_shows_name(film, t, number, names, sx, sy):
     im = film.frame(t["_frame"])
     if im is None:
         return None, None
-    w = measured_badge_width(im, t, sx, sy)
+    w = measured_badge_width(im, t, sx, sy, film=film)
     if w is None:
-        return None, None
+        # A missing badge is a failed measurement, not a skipped one.
+        return False, None
     name = names.get(str(number))
     named_text = f"#{number} {name}" if name else f"#{number}"
     bare_text = f"#{t['track_id']} A"
@@ -191,6 +230,10 @@ def main():
     ap.add_argument("--extra", action="append", default=[], help="label:f0-f1:tid[,tid]:number")
     ap.add_argument("--extra-gates", action="store_true")
     ap.add_argument("--max-frames-per-check", type=int, default=30)
+    ap.add_argument("--label-layout", action="append", default=[],
+                    help="layout JSON exported by the renderer; default <video>.labels.json")
+    ap.add_argument("--legacy-label-positions", action="store_true",
+                    help="only for films from renderers before label layout: labels were drawn just above each box")
     ap.add_argument("--out", required=True)
     ap.add_argument("--run-dir", default=None)
     a = ap.parse_args()
@@ -235,6 +278,13 @@ def main():
 
     # 3. pixels
     film = Film(a.video)
+    layout_paths = a.label_layout or ([a.video + ".labels.json"] if os.path.isfile(a.video + ".labels.json") else [])
+    if layout_paths:
+        film.layout = load_label_layout(layout_paths)
+    elif a.legacy_label_positions:
+        film.layout = None
+    else:
+        raise SystemExit("label layout missing: render with the current renderer or pass --label-layout")
     src_w = max(t["bbox"][2] for row in idx.values() for t in row.values())
     sx, sy = film.w / 1920.0, film.h / 1080.0
     case_by_id = {c["id"]: c for c in cases["cases"]}
@@ -266,10 +316,10 @@ def main():
                     usable += 1
                     named += ok
                     if len(samples) < 6:
-                        samples.append(dict(frame=fi, track_id=b["track_id"], drawn=want, badge_width=round(w, 1), named=ok))
+                        samples.append(dict(frame=fi, track_id=b["track_id"], drawn=want, badge_width=None if w is None else round(w, 1), named=ok))
             share = named / usable if usable else None
             need = check.get("min_share", 0.8)
-            status = "unmeasured" if usable == 0 else ("pass" if share >= need else "fail")
+            status = "fail" if usable == 0 else ("pass" if share >= need else "fail")
             pixel_rows.append(dict(case=c["id"], check=check["id"], usable=usable, named=named,
                                    share=None if share is None else round(share, 3), need=need,
                                    status=status, samples=samples))
@@ -304,7 +354,7 @@ def main():
                     ok, w = film_shows_name(film, dict(t, _frame=fi), want, names, sx, sy)
                     if ok is not None:
                         seen.append(ok)
-                row["film_named"] = (sum(seen) >= 0.8 * len(seen)) if seen else None
+                row["film_named"] = (sum(seen) >= 0.8 * len(seen)) if seen else False
                 row["film_frames_measured"] = len(seen)
             rows.append(row)
         corr = dict(rows=rows, film_failed=[r["id"] for r in rows if r.get("film_named") is False])

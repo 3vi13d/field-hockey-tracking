@@ -364,11 +364,16 @@ def place_labels(img, items, ball=None):
     return result
 
 
+_LAST_LABEL_SPOTS = []
+
+
 def draw_player_overlays(img, items, ball=None):
     """Draw boxes, then every player label (moved apart when labels, the ball ring or the radar would cover it), then the ball marker last."""
     for (x1, y1, x2, y2), text, col in items:
         cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+    global _LAST_LABEL_SPOTS
     spots = place_labels(img, items, ball)
+    _LAST_LABEL_SPOTS = spots
     for ((x1, y1, x2, y2), text, col), (t, lx, ly, c, moved) in zip(items, spots):
         if moved:
             rect = _label_rect(t, lx, ly)
@@ -406,6 +411,7 @@ def main():
     ap.add_argument("--max_trail_speed", type=float, default=85.0, help="max ball speed (px/frame) fallback to connect trail segments")
     ap.add_argument("--max_trail_speed_yd", type=float, default=55.0, help="max ball speed (yd/s) when homography is provided")
     safe_output.add_cli_args(ap)
+    ap.add_argument("--label-layout", default=None, help="write label positions to this JSON file (default: <out>.labels.json)")
     a = ap.parse_args()
     safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
@@ -443,6 +449,8 @@ def main():
 
     hist = collections.deque(maxlen=13)
     i = 0; npl = []; bdet = 0; nfr = 0
+    label_layout = {}
+    layout_size = None
     while True:
         ok, f = cap.read()
         if not ok:
@@ -487,6 +495,11 @@ def main():
             if b:
                 bdet += 1
             draw_player_overlays(img, items, b["ball"] if b else None)
+            layout_size = [w_img, h_img]
+            label_layout[str(i)] = [
+                [players[k][1]["track_id"], *_label_rect(sp[0], sp[1], sp[2]), sp[0]]
+                for k, sp in enumerate(_LAST_LABEL_SPOTS)
+            ]
             hud = f"{a.title} | Players: {len(players)}" + (f" | Ball: {'detected' if b else '--'}" if a.ball else "")
             (tw, th), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 1)
             ov = img.copy(); cv2.rectangle(ov, (8, 8), (8 + tw + 16, 8 + th + 14), (0, 0, 0), -1)
@@ -502,6 +515,10 @@ def main():
             ff.stdin.write(out_frame.tobytes())
         i += 1
     ff.stdin.close(); ff.wait(); cap.release()
+    if a.label_layout != "none":
+        layout_path = a.label_layout or (a.out + ".labels.json")
+        with safe_output.cli_open(layout_path, "w") as lf:
+            json.dump(dict(version=1, source_size=layout_size, frames=label_layout), lf, separators=(",", ":"))
     stats = dict(frames=nfr, avg_players=round(float(np.mean(npl)), 2) if npl else 0.0)
     if a.ball:
         stats.update(ball_detected_frames=bdet, ball_rate_pct=round(100 * bdet / max(1, nfr), 1))

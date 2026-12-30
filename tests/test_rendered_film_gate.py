@@ -11,10 +11,11 @@ import promotion_qa_gate as pq
 
 class KnownFailures(unittest.TestCase):
     def test_exact_list(self):
-        self.assertEqual([e["id"] for e in fg.known_failures("mc")], ["ed_5245_1215", "ed_67_f2338_correct"])
+        self.assertEqual(fg.known_failures("mc"), [])
         self.assertEqual(fg.known_failures("dn"), [])
-        for e in fg.known_failures("mc"):
-            self.assertEqual(e["tracking"], "tracked on #5 label overlap")
+        dn = fg.known_failures("dn", check="umpire_identity_count")
+        self.assertEqual([e["id"] for e in dn], ["frame:9287", "frame:9288", "frame:9289", "frame:9290"])
+        self.assertTrue(all(e["tracking"] == "tracked on #24 duplicate umpire box" for e in dn))
 
     def check_invalid(self, change):
         with open(fg.KNOWN_FAILURES_FILE) as f:

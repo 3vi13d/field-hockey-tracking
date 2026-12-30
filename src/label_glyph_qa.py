@@ -169,6 +169,16 @@ def check_label_glyphs(renderer_path, root, profiles_map, tracks=None):
                 img = np.zeros(shape + (3,), np.uint8)
                 if layer is not None:
                     layer(img, items, ball)
+                    placer = getattr(renderer, "place_labels", None)
+                    if placer is not None:
+                        # The renderer may move the label to keep it clear of the ball or another label.
+                        # Check the characters where the label is actually drawn.
+                        spot = placer(img, items, ball)[0]
+                        dx, dy = spot[1] - x, spot[2] - y
+                        if dx or dy:
+                            ref = np.zeros(shape, np.uint8)
+                            cv2.putText(ref, text, (x + 3 + dx, baseline + dy), FONT, 0.5, 255, 1, cv2.LINE_AA)
+                            glyphs = _glyphs(text, x + 3 + dx, baseline + dy, shape)
                 else:
                     # The earlier renderer interleaved each box with its label.
                     for box, label, c in items:

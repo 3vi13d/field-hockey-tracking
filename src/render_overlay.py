@@ -204,12 +204,135 @@ def badge(img, text, x, y, col):
                 (0, 0, 0) if lum > 140 else (255, 255, 255), 1, cv2.LINE_AA)
 
 
+def _badge_size(text):
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+    return tw, th
+
+
+def _label_rect(text, x, y):
+    tw, th = _badge_size(text)
+    y0 = max(0, y - th - 6)
+    return (x, y0, x + tw + 6, y0 + th + 6)
+
+
+def _overlaps(a, b, pad=2):
+    return min(a[2], b[2]) + pad > max(a[0], b[0]) and min(a[3], b[3]) + pad > max(a[1], b[1])
+
+
+def radar_rect(img):
+    """Area of the bottom-right radar inset, or None when the frame is too small to hold it."""
+    h_img, w_img = img.shape[:2]
+    w = 400 + 2 * 14
+    h = 240 + 26 + 10
+    if w_img < 1280 or h_img < 720:
+        return None
+    x0, y0 = w_img - w - 16, h_img - h - 16
+    return (x0, y0, x0 + w, y0 + h)
+
+
+def place_labels(img, items, ball=None):
+    """Choose a spot for every label so no label is covered by another label, the ball ring or the radar.
+
+    Returns [(text, x, y, col, moved)] where (x, y) is the badge anchor (same meaning as badge()).
+    Labels keep their default spot above their box when it is free. A label that would be covered moves
+    to the nearest free spot, preferring straight up, then sideways, then below its box.
+    """
+    H, W = img.shape[:2]
+    radar = radar_rect(img)
+    fixed = []
+    if radar is not None:
+        fixed.append(radar)
+    if ball is not None:
+        bx, by = int(round(ball[0])), int(round(ball[1]))
+        fixed.append((bx - 17, by - 17, bx + 17, by + 17))
+
+    defaults = []
+    for (x1, y1, x2, y2), text, col in items:
+        defaults.append(_label_rect(text, x1, y1))
+
+    placed = []  # rects already taken
+    result = [None] * len(items)
+    # Place labels whose default spot is free of fixed obstacles and of other default labels first,
+    # so a label only moves when it has to.
+    order = list(range(len(items)))
+
+    def free(rect, skip):
+        if rect[0] < 0 or rect[1] < 0 or rect[2] > W or rect[3] > H:
+            return False
+        if any(_overlaps(rect, f) for f in fixed):
+            return False
+        if any(_overlaps(rect, r) for r in placed):
+            return False
+        # Do not sit on a default spot of a label not yet placed, unless that spot is itself blocked.
+        for j in order:
+            if j == skip or result[j] is not None:
+                continue
+            if _overlaps(rect, defaults[j]):
+                return False
+        return True
+
+    def candidates(k):
+        (x1, y1, x2, y2), text, col = items[k]
+        tw, th = _badge_size(text)
+        lh = th + 6
+        out = [(x1, y1)]
+        for step in range(1, 7):
+            out.append((x1, y1 - step * (lh + 2)))
+        for step in range(1, 5):
+            dx = step * 24
+            out.append((x1 + dx, y1))
+            out.append((x1 - dx, y1))
+            out.append((x1 + dx, y1 - (lh + 2)))
+            out.append((x1 - dx, y1 - (lh + 2)))
+        # below the box top, inside or under the box
+        out.append((x1, y2 + lh + 2))
+        out.append((x1, y1 + lh + 8))
+        for step in range(1, 4):
+            out.append((x1, y2 + lh + 2 + step * (lh + 2)))
+        return out
+
+    pending = set(order)
+    # First pass: keep labels that are free.
+    for k in order:
+        (x1, y1, x2, y2), text, col = items[k]
+        rect = defaults[k]
+        blocked_fixed = any(_overlaps(rect, f) for f in fixed)
+        blocked_label = any(_overlaps(rect, defaults[j]) for j in order if j != k)
+        if not blocked_fixed and not blocked_label and rect[0] >= 0 and rect[2] <= W:
+            placed.append(rect)
+            result[k] = (text, x1, y1, col, False)
+            pending.discard(k)
+
+    for k in order:
+        if k not in pending:
+            continue
+        (x1, y1, x2, y2), text, col = items[k]
+        chosen = None
+        for cx, cy in candidates(k):
+            rect = _label_rect(text, cx, cy)
+            if free(rect, k):
+                chosen = (cx, cy, rect)
+                break
+        if chosen is None:
+            chosen = (x1, y1, defaults[k])
+        placed.append(chosen[2])
+        result[k] = (text, chosen[0], chosen[1], col, (chosen[0], chosen[1]) != (x1, y1))
+        pending.discard(k)
+    return result
+
+
 def draw_player_overlays(img, items, ball=None):
-    """Draw boxes first, then every player label, then the ball marker last, so boxes do not erase letters and labels do not hide the ball."""
+    """Draw boxes, then every player label (moved apart when labels, the ball ring or the radar would cover it), then the ball marker last."""
     for (x1, y1, x2, y2), text, col in items:
         cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
-    for (x1, y1, _, _), text, col in items:
-        badge(img, text, x1, y1, col)
+    spots = place_labels(img, items, ball)
+    for ((x1, y1, x2, y2), text, col), (t, lx, ly, c, moved) in zip(items, spots):
+        if moved:
+            rect = _label_rect(t, lx, ly)
+            ax = min(max(x1, rect[0]), rect[2])
+            ay = rect[3] if rect[3] <= y1 else rect[1]
+            cv2.line(img, (x1, y1), (ax, ay), col, 1, cv2.LINE_AA)
+        badge(img, t, lx, ly, c)
     if ball is not None:
         x, y = int(round(ball[0])), int(round(ball[1]))
         cv2.circle(img, (x, y), 13, (0, 0, 0), 4, cv2.LINE_AA)

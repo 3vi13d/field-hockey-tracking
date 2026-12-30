@@ -47,7 +47,7 @@ def umpire_groups(T):
     return {tid: groups[tid] for tid in sorted(groups, key=lambda k: first.get(k, -1))}
 
 
-def kit_seed_report(ra, ua, T):
+def kit_seed_report(ra, ua, T, root):
     """Fixture seed for the team kits, confirmed or overridden by this game's opening clusters."""
     cfg = json.load(open(ua.game_config)) if getattr(ua, 'game_config', None) else {}
     model = json.load(open(ra.model)) if getattr(ra, 'model', None) else {}
@@ -91,7 +91,7 @@ def main(argv=None):
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
-        seed = kit_seed_report(ra, ua, T3)
+        seed = kit_seed_report(ra, ua, T3, root)
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')

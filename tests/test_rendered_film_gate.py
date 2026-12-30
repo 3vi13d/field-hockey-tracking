@@ -67,6 +67,9 @@ class KnownFailures(unittest.TestCase):
                     case_results=[dict(id="a", drawn="fail", rendered_names="fail")])
         self.assertTrue(pq.evaluate_film("dn", film, {"cases": ["a"]}))
         film["case_results"][0].update(drawn="pass", rendered_names="pass")
+        with open(os.path.join(os.path.dirname(__file__), "..", "tools", "stage_cases", "dn.json")) as f:
+            film["case_results"] += [dict(id=c["id"], stage="single_digit", drawn="pass", rendered_names="not_applicable")
+                                     for c in json.load(f)["cases"]]
         self.assertFalse(pq.evaluate_film("dn", film, {"cases": ["a"]}))
 
     def test_only_known_unnamed_corrections_can_fail_scoring(self):

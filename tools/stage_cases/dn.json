@@ -1,0 +1,89 @@
+{
+ "cases": [
+  {
+   "id": "dn_0051_t702_single_digit_stage_4",
+   "moment": "00:50",
+   "frames": [
+    1514,
+    1608
+   ],
+   "checks": [
+    {
+     "id": "t702",
+     "track_ids": [
+      702
+     ],
+     "ref_frame": 1566,
+     "side": "A",
+     "expect_number": "4",
+     "min_share": 1.0
+    }
+   ],
+   "source": "Ed 30 Dec 2026, bug board #9",
+   "stage": "single_digit"
+  },
+  {
+   "id": "dn_0320_t182_unreadable_single_digit_stage",
+   "moment": "03:11",
+   "frames": [
+    5733,
+    6378
+   ],
+   "checks": [
+    {
+     "id": "t182",
+     "track_ids": [
+      182
+     ],
+     "ref_frame": 5928,
+     "side": "A",
+     "forbid_numbers": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9"
+     ]
+    }
+   ],
+   "source": "Ed 30 Dec 2026, bug board #9",
+   "stage": "single_digit"
+  },
+  {
+   "id": "dn_0522_t330_shadowed_opposition_single_digit_stage",
+   "moment": "05:22",
+   "frames": [
+    9667,
+    9851
+   ],
+   "checks": [
+    {
+     "id": "t330",
+     "track_ids": [
+      330
+     ],
+     "ref_frame": 9700,
+     "side": "A",
+     "forbid_numbers": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9"
+     ]
+    }
+   ],
+   "source": "Ed 30 Dec 2026, bug board #9",
+   "stage": "single_digit"
+  }
+ ],
+ "source": "/Users/edcortis/fieldhockey/AI/tam_vs_mc_q1_analysis/regression_cases_v12_issue9_20261230_062306/dn_regression_cases_v12_issue9.json"
+}

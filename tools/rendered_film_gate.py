@@ -244,6 +244,18 @@ def known_failures(game, path=KNOWN_FAILURES_FILE, check="mc_corrections"):
     return [e for e in data["known_failures"] if e["game"] == game and e["check"] == check]
 
 
+def _stage_helper(*folders):
+    import importlib.util
+    for folder in folders:
+        p = os.path.join(os.path.abspath(folder), "stage_routing.py")
+        if os.path.isfile(p):
+            spec = importlib.util.spec_from_file_location("stage_routing", p)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise FileNotFoundError("stage_routing.py missing; cannot score single-digit cases")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", required=True, choices=["dn", "mc"])
@@ -263,6 +275,8 @@ def main():
                     help="only for films from renderers before label layout: labels were drawn just above each box")
     ap.add_argument("--out", required=True)
     ap.add_argument("--run-dir", default=None)
+    ap.add_argument("--single-digit", default=None, help="single-digit pickle; default: same run as --drawn")
+    ap.add_argument("--single-digit-tracks", default=None, help="default: ROOT/v5/tracks_cleaned_v5.json")
     a = ap.parse_args()
 
     sys.path.insert(0, a.eval_dir)
@@ -292,8 +306,36 @@ def main():
 
     # 2. cases on drawn pickle vs on rendered names
     cases = ev.load_cases(a.cases)
-    on_drawn = {r["id"]: r for r in ev.score_cases(cases, drawn, idx)}
-    on_film_data = {r["id"]: r for r in ev.score_cases(cases, rendered, idx)}
+    # Every promotion checks the promoted single-digit cases, even when given an older case set.
+    here = os.path.dirname(os.path.abspath(__file__))
+    required_stage = os.path.join(here, "stage_cases", a.game + ".json")
+    config_file = os.path.join(here, "promotion_qa_config.json")
+    if os.path.isfile(config_file):
+        with open(config_file) as f:
+            stage_cfg = json.load(f).get("single_digit_cases", {})
+        if stage_cfg.get(a.game):
+            required_stage = os.path.join(here, stage_cfg[a.game])
+            if not os.path.isfile(required_stage):
+                raise SystemExit("required single-digit cases missing: " + required_stage)
+            required = ev.load_cases(required_stage)["cases"]
+            by_id = {c["id"]: c for c in cases["cases"]}
+            added = []
+            for c in required:
+                if c["id"] not in by_id:
+                    added.append(c)
+                elif by_id[c["id"]].get("stage", "final") != "single_digit" or by_id[c["id"]].get("status") == "superseded":
+                    raise SystemExit("required single-digit case no longer checks its stage: " + c["id"])
+            cases = dict(cases, cases=list(cases["cases"]) + added)
+    staged = [c for c in cases["cases"] if c.get("stage", "final") != "final" and c.get("status") != "superseded"]
+    stage_results, stage_inputs = [], None
+    final_cases = cases
+    if staged:
+        stage_results, stage_inputs = _stage_helper(here, a.eval_dir).score_routed(
+            ev, dict(cases, cases=staged), drawn, idx, a.drawn, a.roster_root, game=a.game,
+            single_digit=a.single_digit, single_digit_tracks=a.single_digit_tracks)
+        final_cases = dict(cases, cases=[c for c in cases["cases"] if c.get("stage", "final") == "final"])
+    on_drawn = {r["id"]: r for r in ev.score_cases(final_cases, drawn, idx)}
+    on_film_data = {r["id"]: r for r in ev.score_cases(final_cases, rendered, idx)}
     case_rows = []
     for cid, r in on_drawn.items():
         f = on_film_data[cid]
@@ -301,6 +343,10 @@ def main():
         case_rows.append(dict(id=cid, moment=r.get("moment"), drawn=r["status"], rendered_names=f["status"],
                               previously_fixed=fixed,
                               lost_on_film_data=bool(fixed and f["status"] != "pass")))
+    for r in stage_results:
+        case_rows.append(dict(id=r["id"], moment=r.get("moment"), stage="single_digit",
+                              drawn=r["status"], rendered_names="not_applicable",
+                              previously_fixed=False, lost_on_film_data=False))
     lost = [c["id"] for c in case_rows if c["lost_on_film_data"]]
 
     # 3. pixels
@@ -422,6 +468,9 @@ def main():
     blocking = []
     if data_check["status"] != "PASS":
         blocking.append(dict(check="film_data", id="film_data"))
+    for r in stage_results:
+        if r["status"] != "pass":
+            blocking.append(dict(check="single_digit", id=r["id"]))
     for cid in lost:
         blocking.append(dict(check="rendered_names", id=cid))
     for cid in dict.fromkeys(p["case"] for p in pixel_fail):
@@ -450,6 +499,9 @@ def main():
                lost_on_film_data=lost, case_results=case_rows, pixels=pixel_rows,
                pixel_failures=[p["case"] for p in pixel_fail], mc_corrections=corr, extra=extras,
                known_failures=known, blocking_failures=blocking, known_failures_file=KNOWN_FAILURES_FILE)
+    if staged:
+        out["single_digit_inputs"] = stage_inputs
+        out["single_digit_results"] = stage_results
     with open(a.out, "w") as f:
         json.dump(out, f, indent=1, default=str)
     print_result = dict(status=out["status"], film_data=data_check["status"], mismatched_boxes=len(mism),

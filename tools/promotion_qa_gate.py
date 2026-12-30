@@ -41,6 +41,18 @@ def evaluate_film(game, film, required):
         c = rows.get(cid)
         if c is None or c.get("drawn") != "pass" or c.get("rendered_names") != "pass":
             problems.append(f"previously fixed case no longer passes: {cid}")
+    config_path = HERE / "promotion_qa_config.json"
+    stage_cfg = read(config_path).get("single_digit_cases", {}) if config_path.is_file() else {}
+    if stage_cfg.get(game):
+        try:
+            stage_required = read(HERE / stage_cfg[game])["cases"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            problems.append(f"required single-digit cases unavailable: {e}")
+            stage_required = []
+        for c in stage_required:
+            row = rows.get(c["id"], {})
+            if row.get("stage") != "single_digit" or row.get("drawn") != "pass":
+                problems.append(f"single-digit case missing or failed: {c['id']}")
     if game == "mc":
         corr = film.get("mc_corrections")
         if not corr:
@@ -247,6 +259,10 @@ def main(argv=None):
                 cmd += ["--label-layout", absolute(lp)]
         elif renderer and os.path.isfile(absolute(renderer)) and "def place_labels(" not in Path(absolute(renderer)).read_text():
             cmd += ["--legacy-label-positions"]
+        if g.get("single_digit"):
+            cmd += ["--single-digit", absolute(g["single_digit"])]
+        if g.get("single_digit_tracks"):
+            cmd += ["--single-digit-tracks", absolute(g["single_digit_tracks"])]
         fg = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
         film = read(film_out) if film_out.is_file() else None
         problems = evaluate_film(game, film, cfg["required"][game])

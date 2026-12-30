@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Rendered-film gate: check the delivered MP4 against every previously fixed case.
+
+The regression cases and the scorers read the drawn-names pickle. The canonical renderer draws
+names from the tracks JSON, so a name that is in the drawn pickle but not in the tracks passes
+those checks and is still missing from the film. This gate closes that hole:
+
+1. Film data: every drawn box in the tracks JSON the renderer read must carry the same name the
+   renderer draws from it (roster_profile with roster_confirmed, team agreeing) as the render's
+   drawn-names pickle gives it.
+2. Cases: the regression cases are scored twice with the unchanged regression scorer, once on the
+   drawn pickle and once on the names the renderer draws from the tracks. A case that passes on the
+   drawn pickle ("previously fixed") must also pass on the rendered names.
+3. Pixels: for every previously fixed case that expects a name, frames of the case window are read
+   from the MP4 and the badge above each checked box is measured. A named badge ("#4 Sadie Baker")
+   is as wide as its text; a bare badge ("#6 A") is much narrower. The share of frames showing the
+   named badge must meet the case's min_share.
+4. Ed's MC corrections: each correction whose track is drawn must show its name on the film.
+
+Extra moments (for example Ella at DN 00:51) can be reported with --extra; they are listed but do
+not decide the gate unless --extra-gates is given.
+
+Usage:
+  rendered_film_gate.py --game dn --video FILM.mp4 --tracks TRACKS.json --drawn DRAWN.pkl
+      --cases CASES.json --eval-dir REGRESSION_DIR --roster-root ANALYSIS_ROOT --out OUT.json
+      [--run-dir RUN_DIR] [--mc-root MC_ROOT] [--extra "label:frames:track_ids:number"]
+"""
+import argparse
+import json
+import os
+import pickle
+import sys
+
+import cv2
+import numpy as np
+
+SIDE_GK = {"A": ("A_gk", "gk_A", "A_goalkeeper"), "B": ("B_gk", "gk_B", "B_goalkeeper")}
+MIN_CONF = 0.30
+
+
+def label_of(v):
+    if v is None:
+        return None
+    if isinstance(v, (tuple, list)):
+        return None if not v or v[0] is None else str(v[0])
+    return str(v)
+
+
+def renderer_name(t, team):
+    """The roster number the canonical renderer draws on this box, or None (same rules as render_overlay)."""
+    prof = t.get("roster_profile")
+    if not prof:
+        return None
+    if prof.get("team") is not None and prof.get("team") != team:
+        if team not in SIDE_GK.get(prof.get("team"), ()):
+            return None
+    if not t.get("roster_confirmed"):
+        return None
+    if t.get("confirmed_jersey") is not None and str(prof.get("jersey_number")) != str(t.get("confirmed_jersey")):
+        return None
+    return None if prof.get("jersey_number") is None else str(prof["jersey_number"])
+
+
+def is_drawn(t):
+    return t.get("conf", 1) >= MIN_CONF and not t.get("staff")
+
+
+def roster_names(root):
+    out = {}
+    p = os.path.join(root, "_pipeline", "varsity_home_roster.json")
+    if os.path.exists(p):
+        for num, v in json.load(open(p)).get("players", {}).items():
+            if isinstance(v, dict) and v.get("first_name"):
+                out[str(num)] = (v["first_name"] + " " + (v.get("last_name") or "")).strip()
+    return out
+
+
+def badge_width(text):
+    return cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0][0] + 6
+
+
+def blue_mask(px):
+    b, g, r = [px[..., i].astype(int) for i in range(3)]
+    return (b > 140) & (b - g > 50) & (b - r > 80)
+
+
+def measured_badge_width(img, t, sx, sy):
+    """Width in source pixels of the blue badge drawn above the box, or None if no badge is visible."""
+    x1, y1 = [int(round(v)) for v in t["bbox"][:2]]
+    y0 = max(0, y1 - 20)
+    X = lambda v: int(round(v * sx))
+    Y = lambda v: int(round(v * sy))
+    band = img[Y(y0 + 3):Y(y1 - 3), X(max(0, x1)):X(x1 + 320)]
+    if band.size == 0:
+        return None
+    cols = blue_mask(band).mean(axis=0) > 0.5
+    if cols[:max(1, X(6))].mean() < 0.5:
+        return None  # badge start not visible (covered or off screen)
+    # Badge extent: from the badge start to the last blue column. Letters or a crossing box can
+    # split the blue bar, so breaks inside the badge are allowed up to about one badge height.
+    reach = max(4, int(round(band.shape[0] * 1.2)))
+    w, gap = 0, 0
+    for c in cols:
+        if c:
+            w += gap + 1
+            gap = 0
+        else:
+            gap += 1
+            if gap > reach:
+                break
+    return w / sx
+
+
+class Film:
+    def __init__(self, path):
+        self.cap = cv2.VideoCapture(path)
+        if not self.cap.isOpened():
+            raise SystemExit(f"cannot open video {path}")
+        self.cache = {}
+        self.w = self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+        self.h = self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+
+    def frame(self, fi):
+        if fi not in self.cache:
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
+            ok, im = self.cap.read()
+            self.cache[fi] = im if ok else None
+        return self.cache[fi]
+
+
+def film_shows_name(film, t, number, names, sx, sy):
+    im = film.frame(t["_frame"])
+    if im is None:
+        return None, None
+    w = measured_badge_width(im, t, sx, sy)
+    if w is None:
+        return None, None
+    name = names.get(str(number))
+    named_text = f"#{number} {name}" if name else f"#{number}"
+    bare_text = f"#{t['track_id']} A"
+    wn, wb = badge_width(named_text), badge_width(bare_text)
+    if wn < wb + 20:
+        return None, w  # name too short to tell apart by width
+    return bool(w >= (wn + wb) / 2.0), w
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--game", required=True, choices=["dn", "mc"])
+    ap.add_argument("--video", required=True)
+    ap.add_argument("--tracks", required=True, help="tracks JSON given to the renderer")
+    ap.add_argument("--drawn", required=True, help="drawn-names pickle of the same render")
+    ap.add_argument("--cases", required=True)
+    ap.add_argument("--eval-dir", required=True, help="folder with eval_dn_regression_cases_v8.py")
+    ap.add_argument("--roster-root", required=True)
+    ap.add_argument("--mc-root", default=None, help="score Ed's 18 MC corrections on the film (mc)")
+    ap.add_argument("--extra", action="append", default=[], help="label:f0-f1:tid[,tid]:number")
+    ap.add_argument("--extra-gates", action="store_true")
+    ap.add_argument("--max-frames-per-check", type=int, default=30)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--run-dir", default=None)
+    a = ap.parse_args()
+
+    sys.path.insert(0, a.eval_dir)
+    import eval_dn_regression_cases_v8 as ev
+
+    T = json.load(open(a.tracks))
+    D = pickle.load(open(a.drawn, "rb"))
+    drawn = D["drawn"] if isinstance(D, dict) and "drawn" in D else D
+    names = roster_names(a.roster_root)
+    idx = ev.index_tracks(T)
+
+    # 1. film data: tracks as rendered vs drawn pickle
+    rendered = {}
+    mism = []
+    for fi, row in idx.items():
+        for tid, t in row.items():
+            rn = renderer_name(t, t.get("team", "B"))
+            if rn is not None:
+                rendered[(fi, tid)] = (rn, "rendered")
+            if not is_drawn(t):
+                continue
+            dn = label_of(drawn.get((fi, tid))) if t.get("team") == "A" else None
+            rn_a = rn if t.get("team") == "A" else None
+            if dn != rn_a:
+                mism.append([fi, tid, dn, rn_a])
+    data_check = dict(status="PASS" if not mism else "FAIL", mismatched_boxes=len(mism), examples=mism[:20])
+
+    # 2. cases on drawn pickle vs on rendered names
+    cases = ev.load_cases(a.cases)
+    on_drawn = {r["id"]: r for r in ev.score_cases(cases, drawn, idx)}
+    on_film_data = {r["id"]: r for r in ev.score_cases(cases, rendered, idx)}
+    case_rows = []
+    for cid, r in on_drawn.items():
+        f = on_film_data[cid]
+        fixed = r["status"] == "pass"
+        case_rows.append(dict(id=cid, moment=r.get("moment"), drawn=r["status"], rendered_names=f["status"],
+                              previously_fixed=fixed,
+                              lost_on_film_data=bool(fixed and f["status"] != "pass")))
+    lost = [c["id"] for c in case_rows if c["lost_on_film_data"]]
+
+    # 3. pixels
+    film = Film(a.video)
+    src_w = max(t["bbox"][2] for row in idx.values() for t in row.values())
+    sx, sy = film.w / 1920.0, film.h / 1080.0
+    case_by_id = {c["id"]: c for c in cases["cases"]}
+    pixel_rows = []
+    for c in case_rows:
+        if not c["previously_fixed"]:
+            continue
+        case = case_by_id[c["id"]]
+        for check in case["checks"]:
+            if "expect_number" not in check and "expect_named_one_of" not in check:
+                continue
+            f0, f1 = check.get("frames") or case["frames"]
+            frames = list(range(f0, f1 + 1))
+            step = max(1, len(frames) // a.max_frames_per_check)
+            usable = named = 0
+            samples = []
+            for fi in frames[::step]:
+                boxes = ev.find_boxes(idx, None, fi, check)
+                for b in boxes:
+                    if b.get("team") != "A":
+                        continue
+                    want = label_of(drawn.get((fi, b["track_id"])))
+                    if want is None:
+                        continue
+                    b = dict(b, _frame=fi)
+                    ok, w = film_shows_name(film, b, want, names, sx, sy)
+                    if ok is None:
+                        continue
+                    usable += 1
+                    named += ok
+                    if len(samples) < 6:
+                        samples.append(dict(frame=fi, track_id=b["track_id"], drawn=want, badge_width=round(w, 1), named=ok))
+            share = named / usable if usable else None
+            need = check.get("min_share", 0.8)
+            status = "unmeasured" if usable == 0 else ("pass" if share >= need else "fail")
+            pixel_rows.append(dict(case=c["id"], check=check["id"], usable=usable, named=named,
+                                   share=None if share is None else round(share, 3), need=need,
+                                   status=status, samples=samples))
+    pixel_fail = [p for p in pixel_rows if p["status"] == "fail"]
+
+    # 4. MC corrections
+    corr = None
+    if a.game == "mc" and a.mc_root:
+        p = os.path.join(a.mc_root, "v6_5", "score_names.py")
+        cwd = os.getcwd()
+        os.chdir(a.mc_root)
+        try:
+            g = {"__name__": "sn", "__file__": p}
+            exec(compile(open(p).read(), p, "exec"), g)
+        finally:
+            os.chdir(cwd)
+        gt = {x.get("id"): x for x in g["GT"]["identity"]}
+        rows = []
+        for r in ev.mc_corrections(a.mc_root, a.drawn, a.tracks)["corrections_detail"]:
+            x = gt.get(r["id"], {})
+            tid, fr = x.get("track_id"), list(x.get("frames") or [])
+            row = dict(id=r["id"], scoring_passed=r["scoring_passed"], track_id=tid)
+            if tid is not None and fr and r.get("truth") is not None and r["scoring_passed"]:
+                seen = []
+                for fi in (fr if len(fr) > 1 and fr[-1] - fr[0] < 200 else fr[:1]):
+                    t = idx.get(fi, {}).get(tid)
+                    if t is None or not is_drawn(t) or t.get("team") != "A":
+                        continue
+                    want = label_of(drawn.get((fi, tid)))
+                    if want is None:
+                        continue
+                    ok, w = film_shows_name(film, dict(t, _frame=fi), want, names, sx, sy)
+                    if ok is not None:
+                        seen.append(ok)
+                row["film_named"] = (sum(seen) >= 0.8 * len(seen)) if seen else None
+                row["film_frames_measured"] = len(seen)
+            rows.append(row)
+        corr = dict(rows=rows, film_failed=[r["id"] for r in rows if r.get("film_named") is False])
+
+    # extra moments, reported
+    extras = []
+    for spec in a.extra:
+        label, fr, tids, num = spec.split(":")
+        f0, f1 = [int(v) for v in fr.split("-")]
+        ids = [int(v) for v in tids.split(",")]
+        per = []
+        for fi in range(f0, f1 + 1):
+            row = idx.get(fi, {})
+            vis = [row[t] for t in ids if t in row and is_drawn(row[t])]
+            if not vis:
+                per.append(dict(frame=fi, visible=False))
+                continue
+            got = []
+            for t in vis:
+                ok, w = film_shows_name(film, dict(t, _frame=fi), num, names, sx, sy)
+                got.append(dict(track_id=t["track_id"], drawn=label_of(drawn.get((fi, t["track_id"]))),
+                                rendered=renderer_name(t, t.get("team")), film_named=ok,
+                                badge_width=None if w is None else round(w, 1)))
+            per.append(dict(frame=fi, visible=True, boxes=got))
+        shown = [p for p in per if p["visible"]]
+        good = [p for p in shown if any(b["film_named"] for b in p["boxes"])]
+        extras.append(dict(label=label, frames=[f0, f1], track_ids=ids, expect_number=num,
+                           visible_frames=len(shown), frames_named_on_film=len(good),
+                           status="pass" if shown and len(good) == len(shown) else "fail", detail=per))
+
+    overall = data_check["status"] == "PASS" and not lost and not pixel_fail and not (corr and corr["film_failed"])
+    if a.extra_gates and any(e["status"] != "pass" for e in extras):
+        overall = False
+    out = dict(gate="rendered_film_gate", game=a.game, video=a.video, tracks=a.tracks, drawn=a.drawn, cases=a.cases,
+               status="PASS" if overall else "FAIL", film_data=data_check,
+               previously_fixed=sum(c["previously_fixed"] for c in case_rows),
+               lost_on_film_data=lost, case_results=case_rows, pixels=pixel_rows,
+               pixel_failures=[p["case"] for p in pixel_fail], mc_corrections=corr, extra=extras)
+    with open(a.out, "w") as f:
+        json.dump(out, f, indent=1, default=str)
+    print(json.dumps(dict(status=out["status"], film_data=data_check["status"], mismatched_boxes=len(mism),
+                          previously_fixed=out["previously_fixed"], lost_on_film_data=lost,
+                          pixel_failures=out["pixel_failures"],
+                          mc_corrections_film_failed=None if corr is None else corr["film_failed"],
+                          extra={e["label"]: [e["status"], e["frames_named_on_film"], e["visible_frames"]] for e in extras})))
+
+
+if __name__ == "__main__":
+    main()

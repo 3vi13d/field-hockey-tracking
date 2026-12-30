@@ -276,103 +276,90 @@ def place_labels(img, items, ball=None):
 
     placed = []  # rects already taken
     result = [None] * n
-    order = range(n)
+    pending = set(range(n))
 
-    def hits(rect, others):
-        for o in others:
-            if min(rect[2], o[2]) + 2 > max(rect[0], o[0]) and min(rect[3], o[3]) + 2 > max(rect[1], o[1]):
+    def clash(rect, others, pad):
+        x0, y0, x1, y1 = rect
+        for ox0, oy0, ox1, oy1 in others:
+            if (x1 if x1 < ox1 else ox1) + pad > (x0 if x0 > ox0 else ox0) and \
+               (y1 if y1 < oy1 else oy1) + pad > (y0 if y0 > oy0 else oy0):
                 return True
         return False
 
-    def free(rect, skip):
-        if rect[0] < 0 or rect[1] < 0 or rect[2] > W or rect[3] > H:
-            return False
-        if hits(rect, fixed) or hits(rect, placed):
-            return False
-        # Do not sit on a default spot of a label not yet placed.
-        for j in order:
-            if j == skip or result[j] is not None:
-                continue
-            o = defaults[j]
-            if min(rect[2], o[2]) + 2 > max(rect[0], o[0]) and min(rect[3], o[3]) + 2 > max(rect[1], o[1]):
-                return False
-        return True
-
-    def candidates(k):
+    # First pass: keep labels that are free.
+    for k in range(n):
         (x1, y1, x2, y2), text, col = items[k]
+        rect = defaults[k]
+        if rect[1] < 0 or rect[3] > H or clash(rect, fixed, 2):
+            continue
+        busy = False
+        for j in range(n):
+            if j != k and clash(rect, (defaults[j],), 2):
+                busy = True
+                break
+        if not busy:
+            placed.append(rect)
+            result[k] = (text, anchors[k], y1, col, anchors[k] != x1)
+            pending.discard(k)
+
+    for k in range(n):
+        if k not in pending:
+            continue
+        (bx1, by1, bx2, by2), text, col = items[k]
         tw, th = sizes[k]
         lh = th + 6
         lw = tw + 6
         ax = anchors[k]
         step_y = lh + 2
-        out = [(ax, y1)]
-        for s in range(1, 16):
-            out.append((ax, y1 - s * step_y))
-        for s in range(1, 14):
-            dx = s * 24
-            for cx in (ax + dx, ax - dx):
-                out.append((cx, y1))
-                out.append((cx, y1 - step_y))
-                out.append((cx, y1 - 2 * step_y))
-        if radar is not None:
-            out.append((radar[0] - lw - 3, y1))
-            out.append((ax, radar[1] - 3))
-            out.append((radar[0] - lw - 3, radar[1] - 3))
-        out.append((ax, y2 + lh + 2))
-        out.append((ax, y1 + lh + 8))
-        for s in range(1, 6):
-            out.append((ax, y2 + lh + 2 + s * step_y))
-        res = []
-        for cx, cy in out:
-            if cx + lw > W:
-                cx = W - lw
-            if cx < 0:
-                cx = 0
-            res.append((cx, cy))
-        return res
-
-    pending = set(order)
-    # First pass: keep labels that are free.
-    for k in order:
-        (x1, y1, x2, y2), text, col = items[k]
-        rect = defaults[k]
-        if rect[1] >= 0 and rect[3] <= H and not hits(rect, fixed) and not any(
-                hits(rect, [defaults[j]]) for j in order if j != k):
-            placed.append(rect)
-            result[k] = (text, anchors[k], y1, col, anchors[k] != x1)
-            pending.discard(k)
-
-    for k in order:
-        if k not in pending:
-            continue
-        (x1, y1, x2, y2), text, col = items[k]
+        reserved = [defaults[j] for j in pending if j != k]
         chosen = None
         best = None
-        for cx, cy in candidates(k):
-            rect = rect_at(k, cx, cy)
-            if free(rect, k):
-                chosen = (cx, cy, rect)
-                break
-            # Remember the least covered in-frame spot in case nothing is fully free.
-            if rect[0] >= 0 and rect[1] >= 0 and rect[2] <= W and rect[3] <= H:
+        cands = [(ax, by1)]
+        for s_ in range(1, 16):
+            cands.append((ax, by1 - s_ * step_y))
+        for s_ in range(1, 14):
+            dx = s_ * 24
+            for cx in (ax + dx, ax - dx):
+                cands.append((cx, by1))
+                cands.append((cx, by1 - step_y))
+                cands.append((cx, by1 - 2 * step_y))
+        if radar is not None:
+            cands.append((radar[0] - lw - 3, by1))
+            cands.append((ax, radar[1] - 3))
+            cands.append((radar[0] - lw - 3, radar[1] - 3))
+        cands.append((ax, by2 + lh + 2))
+        cands.append((ax, by1 + lh + 8))
+        for s_ in range(1, 6):
+            cands.append((ax, by2 + lh + 2 + s_ * step_y))
+        for cx, cy in cands:
+            if cx + lw > W:
+                cx = W - lw
+            elif cx < 0:
+                cx = 0
+            y0 = cy - th - 6
+            if y0 < 0:
+                y0 = 0
+            rect = (cx, y0, cx + lw, y0 + lh)
+            if cx < 0 or cx + lw > W or y0 + lh > H:
+                continue
+            if clash(rect, fixed, 2) or clash(rect, placed, 2) or clash(rect, reserved, 2):
                 cost = 0
-                for o in fixed:
-                    if _overlaps(rect, o, pad=0):
-                        cost += 1000
-                for o in placed:
-                    if _overlaps(rect, o, pad=0):
-                        cost += 10
+                if clash(rect, fixed, 0):
+                    cost += 1000
+                if clash(rect, placed, 0):
+                    cost += 10
                 if best is None or cost < best[0]:
                     best = (cost, cx, cy, rect)
+                continue
+            chosen = (cx, cy, rect)
+            break
         if chosen is None:
-            if best is not None and best[0] < 1000:
-                chosen = (best[1], best[2], best[3])
-            elif best is not None:
+            if best is not None:
                 chosen = (best[1], best[2], best[3])
             else:
-                chosen = (anchors[k], y1, defaults[k])
+                chosen = (ax, by1, defaults[k])
         placed.append(chosen[2])
-        result[k] = (text, chosen[0], chosen[1], col, (chosen[0], chosen[1]) != (x1, y1))
+        result[k] = (text, chosen[0], chosen[1], col, (chosen[0], chosen[1]) != (bx1, by1))
         pending.discard(k)
     return result
 

@@ -57,8 +57,13 @@ def active_files():
                 if n in mods:
                     todo.append(mods[n])
             # Scripts the chain runs by path (runpy / execute), including copies outside this folder.
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith('.py'):
-                cand = node.value
+            joined = None
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'join':
+                parts = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+                if parts and parts[-1].endswith('.py'):
+                    joined = '/'.join(parts)
+            if joined or (isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith('.py')):
+                cand = joined or node.value
                 paths = [cand] if os.path.isabs(cand) else [
                     os.path.join(os.path.dirname(path), cand),
                     os.path.join(ROOT, cand),
@@ -83,6 +88,9 @@ def active_files():
 def _analysis_roots():
     roots = []
     parent = os.path.dirname(ROOT)
+    leon = os.path.join(os.path.dirname(parent), '_leon_lhoe150')
+    if os.path.isdir(leon):
+        roots.append(leon)
     if os.path.isdir(parent):
         roots.append(parent)
         for name in os.listdir(parent):

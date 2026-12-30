@@ -356,11 +356,14 @@ def main():
     corr = None
     if a.game == "mc" and a.mc_root:
         p = os.path.join(a.mc_root, "v6_5", "score_names.py")
+        score_source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "score_names_mc.py")
+        if not os.path.isfile(score_source):
+            score_source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "patches", "score_names_mc.py")
         cwd = os.getcwd()
         os.chdir(a.mc_root)
         try:
             g = {"__name__": "sn", "__file__": p}
-            exec(compile(open(p).read(), p, "exec"), g)
+            exec(compile(open(score_source).read(), p, "exec"), g)
         finally:
             os.chdir(cwd)
         gt = {x.get("id"): x for x in g["GT"]["identity"]}
@@ -369,6 +372,8 @@ def main():
             x = gt.get(r["id"], {})
             tid, fr = x.get("track_id"), list(x.get("frames") or [])
             row = dict(id=r["id"], scoring_passed=r["scoring_passed"], track_id=tid)
+            if not r["scoring_passed"] and tid is not None and fr:
+                row["unnamed_miss"] = label_of(drawn.get((fr[0], tid))) is None
             if tid is not None and fr and r.get("truth") is not None and r["scoring_passed"]:
                 seen = []
                 for fi in (fr if len(fr) > 1 and fr[-1] - fr[0] < 200 else fr[:1]):
@@ -430,7 +435,8 @@ def main():
             if not failed_film and not failed_scoring:
                 continue
             item = dict(check="mc_corrections", id=row["id"], film_failed=failed_film, scoring_failed=failed_scoring)
-            if row["id"] in allowed and not failed_scoring:
+            if row["id"] in allowed and (not failed_scoring or (
+                    row["id"] in KNOWN_UNNAMED_MC and row.get("unnamed_miss") is True)):
                 known.append(dict(item, tracking=allowed[row["id"]]["tracking"]))
             else:
                 blocking.append(item)

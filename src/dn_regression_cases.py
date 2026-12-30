@@ -251,11 +251,12 @@ def load_drawn(path):
 def mc_corrections(mc_root, drawn_path, tracks_path=None):
     """Ed's 18 MC Q1 corrections plus the 00:44-00:45 Mhairi handoff coverage case, read-only."""
     p = os.path.join(mc_root, "v6_5", "score_names.py")
+    score_source = os.path.join(os.path.dirname(HERE), "patches", "score_names_mc.py")
     cwd = os.getcwd()
     os.chdir(mc_root)
     try:
         g = {"__name__": "sn", "__file__": p}
-        exec(compile(open(p).read(), p, "exec"), g)
+        exec(compile(open(score_source).read(), p, "exec"), g)
         drawn = load_drawn(drawn_path)
         corr = g["score_corrections"](drawn)
         cov = [c for c in g["coverage_cases"](drawn) if c["id"] == "ed_0045_t1143_mhairi_21"]

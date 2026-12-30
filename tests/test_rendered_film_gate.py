@@ -69,6 +69,15 @@ class KnownFailures(unittest.TestCase):
         film["case_results"][0].update(drawn="pass", rendered_names="pass")
         self.assertFalse(pq.evaluate_film("dn", film, {"cases": ["a"]}))
 
+    def test_only_known_unnamed_corrections_can_fail_scoring(self):
+        def check(cid, unnamed):
+            film = dict(gate="rendered_film_gate", game="mc", status="PASS", blocking_failures=[],
+                        mc_corrections=dict(rows=[dict(id=cid, scoring_passed=False, unnamed_miss=unnamed)]))
+            return pq.evaluate_film("mc", film, {"corrections": [cid]})
+        self.assertFalse(check("ed_61_13", True))
+        self.assertTrue(check("ed_61_13", False))
+        self.assertTrue(check("ed_1168_14", True))
+
     def test_dn_umpire_duplicates_only_listed_frames(self):
         def check(frames, **kw):
             c = dict(status="FAIL", duplicate_label_frames=len(frames), duplicate_label_frame_ids=frames, label_switches=0)

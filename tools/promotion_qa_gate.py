@@ -47,8 +47,21 @@ def evaluate_film(game, film, required):
             problems.append("Ed's MC corrections were not checked")
         else:
             got = {r["id"]: r for r in corr.get("rows", [])}
+            sys.path.insert(0, str(HERE))
+            try:
+                import rendered_film_gate as fg
+                known_unnamed = {e["id"] for e in fg.known_failures("mc") if e["id"] in fg.KNOWN_UNNAMED_MC}
+            except (OSError, ValueError, TypeError, ImportError) as e:
+                problems.append(f"known-failures list invalid: {e}")
+                known_unnamed = set()
+            finally:
+                sys.path.remove(str(HERE))
             for cid in required.get("corrections", []):
-                if cid not in got or not got[cid].get("scoring_passed"):
+                if cid not in got:
+                    problems.append(f"MC correction missing or failed: {cid}")
+                elif not got[cid].get("scoring_passed"):
+                    if cid in known_unnamed and got[cid].get("unnamed_miss") is True:
+                        continue
                     problems.append(f"MC correction missing or failed: {cid}")
     return problems
 

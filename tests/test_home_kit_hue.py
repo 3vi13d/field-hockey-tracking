@@ -125,6 +125,64 @@ class HomeKitHueTest(unittest.TestCase):
         self.assertTrue(hk.frame_in_stretches(9691, kept, samples))
 
 
+class SharedVideoPassTest(unittest.TestCase):
+    def test_colour_and_jersey_share_one_sparse_video_pass(self):
+        from unittest import mock
+        import cv2
+
+        opens = []
+        seeks = []
+
+        class Capture:
+            def __init__(self, path):
+                opens.append(path)
+                self.pos = 0
+
+            def set(self, prop, value):
+                self.pos = int(value)
+                seeks.append(self.pos)
+                return True
+
+            def grab(self):
+                self.pos += 1
+                return self.pos <= 1000
+
+            def read(self):
+                if self.pos >= 1000:
+                    return False, None
+                img = np.full((120, 100, 3), self.pos % 256, np.uint8)
+                self.pos += 1
+                return True, img
+
+            def release(self):
+                pass
+
+        class OCR:
+            def __init__(self, **kwargs):
+                pass
+
+            def __call__(self, crop, **kwargs):
+                return [[None, "7", 0.99]], None
+
+        obs = [(f, [20, 10, 80, 110]) for f in list(range(200, 230)) + list(range(700, 730))]
+        cache = {}
+        with mock.patch("cv2.VideoCapture", Capture), mock.patch("rapidocr_onnxruntime.RapidOCR", OCR):
+            samples = hk.sample_tracks("video.mp4", {1: obs}, jersey_cache=cache)
+            self.assertEqual([f for f, _ in samples[1]["low"]], [f for f, _ in obs[::hk.STEP]])
+            self.assertEqual(len(cache), len(obs))
+            self.assertEqual(opens, ["video.mp4"])
+            self.assertEqual(seeks, [200, 700])
+            T = {"frames": [{"win_frame": f, "tracks": [
+                dict(track_id=1, team="A", kit_hue_from="B", conf=1, bbox=bb)]} for f, bb in obs]}
+            restored = [dict(tid=1)]
+            shared = hk.read_restored_jerseys(T, "video.mp4", restored, jersey_cache=cache)
+            self.assertEqual(len(opens), 1)
+            separate = hk.read_restored_jerseys(T, "video.mp4", restored)
+            self.assertEqual(shared, separate)
+            self.assertEqual(len(shared[1]), len(obs))
+            self.assertEqual(cache, {})
+
+
 if __name__ == "__main__":
     unittest.main()
 

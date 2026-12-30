@@ -11,7 +11,14 @@ Guards:
 - umpire and goalkeeper boxes are left alone
 - tracks that already carry a name are left alone
 """
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
+
+SEEK_GAP = 90
+DECODE_WORKERS = 4
+OCR_WORKERS = 9
 
 MIN_CONF = 0.30
 MIN_SAMPLES = 5
@@ -102,35 +109,145 @@ def _band_ab(img, bb, lo, hi):
     return np.array([float(np.median(lab[:, 1]) - 128.0), float(np.median(lab[:, 2]) - 128.0)])
 
 
-def sample_tracks(video, tracks_by_tid):
-    """Sample lower shirt, upper shirt and socks for selected tracks, every STEP observations."""
+def _jersey_crop(img, bb):
+    x1, y1, x2, y2 = bb
+    h, w = y2 - y1, x2 - x1
+    a = max(0, int(y1))
+    b = min(img.shape[0], int(y1 + 0.62 * h))
+    c = max(0, int(x1 - 0.15 * w))
+    d = min(img.shape[1], int(x2 + 0.15 * w))
+    return img[a:b, c:d]
+
+
+def _decode(video, need, process):
+    """Visit requested frames in order, splitting contiguous ranges across readers."""
     import cv2
+    frames = sorted(need)
+    if not frames:
+        return []
+    n = min(len(frames), DECODE_WORKERS * 3) if len(frames) >= 200 else 1
+    parts = [frames[i * len(frames) // n:(i + 1) * len(frames) // n] for i in range(n)]
+
+    def run(part):
+        cap = cv2.VideoCapture(str(video))
+        local = []
+        failed = None
+        try:
+            pos = None
+            for fi in part:
+                if pos is None:
+                    if fi and not cap.set(cv2.CAP_PROP_POS_FRAMES, int(fi)):
+                        failed = fi
+                        break
+                    pos = fi
+                elif fi - pos >= SEEK_GAP:
+                    if not cap.set(cv2.CAP_PROP_POS_FRAMES, int(fi)):
+                        failed = fi
+                        break
+                    pos = fi
+                ok = True
+                while pos < fi:
+                    if not cap.grab():
+                        ok = False
+                        break
+                    pos += 1
+                if not ok:
+                    failed = fi
+                    break
+                ok, img = cap.read()
+                if not ok:
+                    failed = fi
+                    break
+                pos = fi + 1
+                local.append((fi, process(fi, img)))
+        finally:
+            cap.release()
+        return local, failed
+
+    if n == 1:
+        results = [run(parts[0])]
+    else:
+        with ThreadPoolExecutor(min(DECODE_WORKERS, n)) as ex:
+            results = list(ex.map(run, parts))
+    failures = [failed for _, failed in results if failed is not None]
+    stop = min(failures) if failures else None
+    return [(fi, value) for local, _ in results for fi, value in local if stop is None or fi < stop]
+
+
+def sample_tracks(video, tracks_by_tid, model=None, jersey_cache=None):
+    """Sample lower shirt, upper shirt and socks for selected tracks, every STEP observations."""
     need = {}
     for tid, obs in tracks_by_tid.items():
-        for fi, bb in obs[::STEP]:
-            need.setdefault(fi, []).append((tid, bb))
+        for j, (fi, bb) in enumerate(obs):
+            sampled = j % STEP == 0
+            jersey = jersey_cache is not None and (bb[3] - bb[1]) >= 60
+            if sampled or jersey:
+                need.setdefault(fi, []).append((tid, bb, sampled, jersey))
     got = {tid: {"low": [], "up": [], "sock": []} for tid in tracks_by_tid}
     if not need:
         return got
-    cap = cv2.VideoCapture(str(video))
-    fi = 0
-    last = max(need)
-    while fi <= last:
-        ok, img = cap.read()
-        if not ok:
-            break
-        for tid, bb in need.get(fi, []):
-            low = _band_ab(img, bb, 0.34, 0.55)
-            up = _band_ab(img, bb, 0.18, 0.36)
-            sock = _band_ab(img, bb, 0.78, 0.95)
+
+    # Only discard work once the lower-shirt rule can no longer restore a track.
+    prune = model is not None
+    totals = {tid: len(obs[::STEP]) for tid, obs in tracks_by_tid.items()}
+    counts = {tid: [0, 0, 0, 0] for tid in tracks_by_tid}
+    dead = set()
+    lock = threading.Lock()
+    crops = {}
+
+    def process(fi, img):
+        values = []
+        for tid, bb, sampled, jersey in need[fi]:
+            if sampled:
+                low = _band_ab(img, bb, 0.34, 0.55)
+                reject = False
+                if prune:
+                    with lock:
+                        c = counts[tid]
+                        c[0] += 1
+                        if low is not None:
+                            sc = home_score(low, model)
+                            c[1] += int(sc < LOWER_SHARE_SCORE)
+                            c[2] += int(sc < MIN_LOWER_SCORE)
+                            c[3] += 1
+                        valid = c[3]
+                        remaining = totals[tid] - c[0]
+                        good = valid - c[1] + remaining
+                        possible = good + c[1]
+                        if possible and good / possible < MIN_LOWER_SHARE:
+                            reject = True
+                        if c[2] > (valid + remaining) / 2:
+                            reject = True
+                        if reject:
+                            dead.add(tid)
+                            crops.pop(tid, None)
+                values.append((tid, low, _band_ab(img, bb, 0.18, 0.36), _band_ab(img, bb, 0.78, 0.95)))
+            if jersey and tid not in dead:
+                crop = _jersey_crop(img, bb)
+                if crop.size:
+                    copied = crop.copy()
+                    with lock:
+                        if tid not in dead:
+                            crops.setdefault(tid, {}).setdefault(fi, []).append((tuple(bb), copied))
+        return values
+
+    decoded = _decode(video, need, process)
+    for fi, values in decoded:
+        for tid, low, up, sock in values:
             if low is not None:
                 got[tid]["low"].append((fi, low))
             if up is not None:
                 got[tid]["up"].append(up)
             if sock is not None:
                 got[tid]["sock"].append(sock)
-        fi += 1
-    cap.release()
+    if jersey_cache is not None:
+        if len(decoded) < len(need):
+            available = {fi for fi, _ in decoded}
+            crops = {tid: {fi: e for fi, e in by_frame.items() if fi in available}
+                     for tid, by_frame in crops.items()}
+        for tid, by_frame in crops.items():
+            for fi, entries in by_frame.items():
+                jersey_cache[(fi, tid)] = entries
     return got
 
 
@@ -271,7 +388,7 @@ def extend_stretches(stretches, samples, present):
     return out
 
 
-def restore_home_kit(T, video, bands_path):
+def restore_home_kit(T, video, bands_path, jersey_cache=None):
     """Relabel team B tracks whose lower-shirt hue/chroma matches the learned home kit."""
     rows = np.load(bands_path)["rows"]
     model = learn_shirt_chroma(rows)
@@ -297,8 +414,10 @@ def restore_home_kit(T, video, bands_path):
             continue
         if len(obs) < MIN_SAMPLES * STEP:
             continue
+        if named.get(tid, False):
+            continue
         chosen[tid] = obs
-    samples = sample_tracks(video, chosen)
+    samples = sample_tracks(video, chosen, model=model, jersey_cache=jersey_cache)
     changed = []
     restore_ids = set()
     for tid, obs in chosen.items():
@@ -311,6 +430,9 @@ def restore_home_kit(T, video, bands_path):
             share = float(np.mean([home_score(v, model) >= LOWER_SHARE_SCORE for _, v in lows]))
         if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False), lower_share=share):
             restore_ids.add(tid)
+    if jersey_cache is not None:
+        for key in [k for k in jersey_cache if k[1] not in restore_ids]:
+            del jersey_cache[key]
     if not restore_ids:
         return []
     stretches = {}
@@ -336,56 +458,83 @@ def restore_home_kit(T, video, bands_path):
 
 
 
-def read_restored_jerseys(T, video, restored):
+def read_restored_jerseys(T, video, restored, jersey_cache=None):
     """Read jerseys on boxes restored to team A. The offline OCR skipped team B boxes."""
     ids = {int(r["tid"]) for r in restored or []}
     if not ids or not video:
         return {}
     import cv2
     from rapidocr_onnxruntime import RapidOCR
-    ocr = RapidOCR(use_angle_cls=False)
-    need = {}
+
+    cache = jersey_cache or {}
+    jobs = []
+    missing = {}
+    used = {}
     for fr in T["frames"]:
         fi = fr["win_frame"]
         for t in fr["tracks"]:
-            if t["track_id"] in ids and t.get("team") == "A" and t.get("kit_hue_from") == "B" and _visible(t):
-                x1, y1, x2, y2 = t["bbox"]
-                if (y2 - y1) < 60:
+            tid = t["track_id"]
+            if tid in ids and t.get("team") == "A" and t.get("kit_hue_from") == "B" and _visible(t):
+                bb = t["bbox"]
+                if (bb[3] - bb[1]) < 60:
                     continue
-                need.setdefault(fi, []).append((t["track_id"], t["bbox"]))
+                index = len(jobs)
+                jobs.append([fi, tid, None])
+                key = (fi, tid)
+                k = used.get(key, 0)
+                used[key] = k + 1
+                entries = cache.get(key, [])
+                if k < len(entries) and entries[k][0] == tuple(bb):
+                    jobs[index][2] = entries[k][1]
+                else:
+                    missing.setdefault(fi, []).append((index, bb))
+
+    if missing:
+        def extract(fi, img):
+            for index, bb in missing[fi]:
+                crop = _jersey_crop(img, bb)
+                if crop.size:
+                    jobs[index][2] = crop.copy()
+        _decode(video, missing, extract)
+
+    jobs = [job for job in jobs if job[2] is not None]
     out = {}
-    if not need:
+    if not jobs:
         return out
-    cap = cv2.VideoCapture(str(video))
-    fi = 0
-    last = max(need)
-    while fi <= last:
-        ok, img = cap.read()
-        if not ok:
-            break
-        for tid, bb in need.get(fi, []):
-            x1, y1, x2, y2 = bb
-            h, w = y2 - y1, x2 - x1
-            a = max(0, int(y1))
-            b = min(img.shape[0], int(y1 + 0.62 * h))
-            c = max(0, int(x1 - 0.15 * w))
-            d = min(img.shape[1], int(x2 + 0.15 * w))
-            crop = img[a:b, c:d]
-            if crop.size == 0:
-                continue
-            crop = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-            res, _ = ocr(crop, use_det=True, use_cls=False, use_rec=True)
-            reads = []
-            for item in res or []:
-                text = str(item[1]).strip()
-                conf = float(item[2])
-                digits = "".join(ch for ch in text if ch.isdigit())
-                if digits and conf >= 0.55:
-                    reads.append((int(fi), digits, conf))
-            if reads:
-                out.setdefault(int(tid), []).extend(reads)
-        fi += 1
-    cap.release()
+
+    workers = min(OCR_WORKERS, len(jobs))
+    local = threading.local()
+
+    def recognize(job):
+        fi, tid, crop = job
+        ocr = getattr(local, "ocr", None)
+        if ocr is None:
+            if workers == 1:
+                ocr = RapidOCR(use_angle_cls=False)
+            else:
+                ocr = RapidOCR(use_angle_cls=False, intra_op_num_threads=2, inter_op_num_threads=1)
+            local.ocr = ocr
+        crop = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        res, _ = ocr(crop, use_det=True, use_cls=False, use_rec=True)
+        reads = []
+        for item in res or []:
+            text = str(item[1]).strip()
+            conf = float(item[2])
+            digits = "".join(ch for ch in text if ch.isdigit())
+            if digits and conf >= 0.55:
+                reads.append((int(fi), digits, conf))
+        return reads
+
+    if workers == 1:
+        results = [recognize(jobs[0])]
+    else:
+        with ThreadPoolExecutor(workers) as ex:
+            results = list(ex.map(recognize, jobs))
+    for (fi, tid, _), reads in zip(jobs, results):
+        if reads:
+            out.setdefault(int(tid), []).extend(reads)
     for tid in out:
         out[tid].sort()
+    if jersey_cache is not None:
+        jersey_cache.clear()
     return out

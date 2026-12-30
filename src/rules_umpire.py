@@ -128,7 +128,8 @@ def main(argv=None):
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
         import home_kit_hue as hkh
-        home_restored = hkh.restore_home_kit(T3, getattr(ua, 'video', None), getattr(ua, 'bands', None))
+        jersey_cache = {}
+        home_restored = hkh.restore_home_kit(T3, getattr(ua, 'video', None), getattr(ua, 'bands', None), jersey_cache=jersey_cache)
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
@@ -140,7 +141,7 @@ def main(argv=None):
                 rrp_extra['H'] = shared_H
         shared_tracks = {}
         if home_restored:
-            extra_reads = hkh.read_restored_jerseys(T3, getattr(ua, 'video', None), home_restored)
+            extra_reads = hkh.read_restored_jerseys(T3, getattr(ua, 'video', None), home_restored, jersey_cache=jersey_cache)
             if extra_reads:
                 merged = dict(rrp_extra.get('raw_reads') or {})
                 for tid, rows in extra_reads.items():

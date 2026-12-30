@@ -253,6 +253,7 @@ STILL_MIN = 8
 STILL_TAGS = ('continues_to_kept_same_spot', 'continues_from_kept_same_spot', 'stationary_gap_fill',
               'stick_hold_0636', 'departs_to_kept_trajectory', 'departure_bridge_0636', 'stick_hold',
               'departure_bridge')
+BRIDGE_TAGS = ('departure_bridge', 'departure_bridge_0636', 'departs_to_kept_trajectory')
 
 
 def _tag(f):
@@ -285,12 +286,21 @@ def check_still_runs(out, H, valid, pt, fps):
             k += 1
             continue
         run = ids[k:j]
-        m = np.median(Q[k:j], 0)
-        if math.hypot(m[0] - 50.0, m[1] - 30.0) > 3.0 and not any(_tag(out[i]) in STILL_TAGS for i in run):
+        kk, jj = k, j
+        tags = [_tag(out[i]) for i in run]
+        bridges = [t for t in tags if t in BRIDGE_TAGS]
+        # A bridge leaving the spot is not a still-ball decision: judge the frames before it on their own.
+        if bridges and not any(t in STILL_TAGS and t not in BRIDGE_TAGS for t in tags):
+            first = next(q for q, i in enumerate(run) if _tag(out[i]) in BRIDGE_TAGS)
+            jj = k + first
+            run = ids[k:jj]
+            tags = tags[:first]
+        m = np.median(Q[kk:jj], 0) if run else None
+        if len(run) >= STILL_MIN and math.hypot(m[0] - 50.0, m[1] - 30.0) > 3.0 and not any(t in STILL_TAGS for t in tags):
             fi = np.array(run)
             g3 = (fi // 3) * 3
             src = np.where(pt['idx'][g3 + 1] > pt['idx'][g3], g3, fi)
-            near = attention(pt, src, Q[k:j])[0]
+            near = attention(pt, src, Q[kk:jj])[0]
             s0, s1 = sb[seg[k]], sb[seg[k] + 1]
             moved = float(np.hypot(*(Q[s0:s1] - m).T).max())
             held = sum(1 for i in run if not out[i].get('plausibility') and not out[i].get('interpolated'))

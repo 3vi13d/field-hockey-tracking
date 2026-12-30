@@ -148,6 +148,7 @@ def score_inputs(game, g, root, drawn, run, floors):
             corr = floors["dn_label_correction"]
             env["LABEL_CORRECTION_FILES"] = list(env["LABEL_CORRECTION_FILES"]) + [corr]
             env["LAB"] = env["apply_label_corrections"](env["LAB"], [corr])
+            env["SEGS"] = env["apply_segment_splits"](env["SEGS"], env["LAB"], [corr])
         path = Path(drawn)
         with open(path if path.is_absolute() else Path(root) / path, "rb") as f:
             data = pickle.load(f)

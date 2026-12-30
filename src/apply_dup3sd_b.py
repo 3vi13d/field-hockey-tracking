@@ -16,7 +16,7 @@ def lab(v):
 def src_of(v):
     return v[1] if isinstance(v, tuple) and len(v) > 1 else None
 
-from single_digit_width import choose, choose_piece
+from single_digit_width import FallbackKit, choose, choose_piece
 
 def team_lab(X, part):
     mu = np.array(part['mu']); sd = np.array(part['sd']); C = np.array(part['centres']); tc = np.array(part['team'])
@@ -116,6 +116,7 @@ for (fi, tid), v in drawn.items():
         byf[fi].add(n)
 
 digit_log = []
+fallback_kit = None
 for p, rows in by_piece.items():
     s = D['pieces'][p]
     digit = choose_piece(rows, track_reads.get(int(s['tid']), ()))
@@ -131,6 +132,15 @@ for p, rows in by_piece.items():
         rec['why'] = 'kit not shirt A and sock A'
         digit_log.append(rec)
         continue
+    fallback = choose(rows) is None
+    if fallback:
+        if fallback_kit is None:
+            fallback_kit = FallbackKit(R, team, base)
+        idx = pr.get(p, [])
+        if not fallback_kit.allows(R[idx, 4:13]):
+            rec['why'] = 'fallback kit contrast matches opposition'
+            digit_log.append(rec)
+            continue
     nset = 0
     clash = 0
     for fi in s['frames']:
@@ -141,6 +151,8 @@ for p, rows in by_piece.items():
             clash += 1
             continue
         if team.get(key) == 'gk':
+            continue
+        if fallback and (not visible(fi, s['tid']) or team.get(key) not in (None, 'A')):
             continue
         drawn[key] = (digit, 'single_digit_weighted')
         if visible(fi, s['tid']):

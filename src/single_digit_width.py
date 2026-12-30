@@ -8,6 +8,8 @@ strong width-passing reads is not reopened.
 """
 from collections import defaultdict
 
+import numpy as np
+
 ROSTER_SINGLE = {'1', '2', '3', '4', '5', '6', '8', '9'}
 FALLBACK_DIGITS = {'1', '2', '3', '4', '5', '6', '8'}  # #9 is goalkeeper only
 HEIGHT_WIDTH_MAX = 0.11
@@ -113,3 +115,75 @@ def choose_piece(rows, track_reads=()):
     if digit is not None:
         return digit
     return choose_fallback(rows, track_reads)
+
+
+def _contrast(rows):
+    """Contrast between the shirt and lower garments, stable under changes in lighting."""
+    x = np.asarray(rows, dtype=float).reshape(-1, 3, 3)
+    # OpenCV Lab stores chroma centred at zero in these cached samples.
+    with np.errstate(invalid="ignore", divide="ignore"):
+        light = np.where(np.isfinite(x[:, :, 0]), np.maximum(x[:, :, 0], 1.0), np.nan)
+        return np.stack([
+            np.log(light[:, 1] / light[:, 0]),
+            np.log(light[:, 2] / light[:, 0]),
+            (x[:, 2, 1] - x[:, 0, 1]) / 40.0,
+            (x[:, 2, 2] - x[:, 0, 2]) / 40.0,
+        ], axis=1)
+
+
+def _median(x):
+    if len(x) == 0:
+        n = x.shape[1] if len(x.shape) > 1 else 4
+        return np.full(n, np.nan)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(x, axis=0)
+
+
+def _distance(x, centre):
+    d = (x - centre) ** 2
+    ok = np.isfinite(d)
+    n = ok.sum(axis=1)
+    return np.where(n > 0, np.where(ok, d, 0).sum(axis=1) / np.maximum(n, 1), np.nan)
+
+
+class FallbackKit:
+    """Learn full-kit contrast from named home players and opposition players in this game."""
+
+    def __init__(self, rows, teams, drawn):
+        home, away = [], []
+        step = max(1, len(rows) // 40000)
+        for i in range(0, len(rows), step):
+            key = (int(rows[i, 0]), int(rows[i, 1]))
+            team = teams.get(key)
+            value = drawn.get(key)
+            named = value is not None and (value[0] if isinstance(value, tuple) else value) is not None
+            if team == "A" and named:
+                home.append(i)
+            elif team == "B" and not named:
+                away.append(i)
+        self.prototypes = None
+        if len(home) < 10 or len(away) < 10:
+            return
+        h = _contrast(np.asarray(rows)[home, 4:13])
+        a = _contrast(np.asarray(rows)[away, 4:13])
+        ph, pa = _median(h), _median(a)
+        if not (np.isfinite(ph).any() and np.isfinite(pa).any()):
+            return
+        # Use contrast only when this game's two kits differ in contrast.
+        home_ok = np.mean(_distance(h, ph) < _distance(h, pa))
+        away_ok = np.mean(_distance(a, pa) < _distance(a, ph))
+        if min(home_ok, away_ok) >= 0.75:
+            self.prototypes = (ph, pa)
+
+    def allows(self, rows):
+        x = np.asarray(rows, dtype=float).reshape(-1, 9)
+        c = _contrast(x)
+        if self.prototypes is not None:
+            v = _median(c).reshape(1, -1)
+            dh = _distance(v, self.prototypes[0])[0]
+            da = _distance(v, self.prototypes[1])[0]
+            if np.isfinite(dh) and np.isfinite(da) and da <= dh:
+                return False
+        return True

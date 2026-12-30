@@ -64,6 +64,9 @@ def kit_seed_report(ra, ua, T, root):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     kit_lookup = None
+    seed_report = '--kit-seed-report' in argv
+    if seed_report:
+        argv.remove('--kit-seed-report')
     if '--kit-restore' in argv:
         i = argv.index('--kit-restore')
         kit_lookup = argv[i + 1]
@@ -91,7 +94,7 @@ def main(argv=None):
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
-        seed = kit_seed_report(ra, ua, T3, root)
+        seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
@@ -106,7 +109,8 @@ def main(argv=None):
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
-        wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
+        if seed is not None:
+            wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
     finally:
         if gc_on:
             gc.enable()

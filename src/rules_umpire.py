@@ -127,6 +127,8 @@ def main(argv=None):
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
+        import home_kit_hue as hkh
+        home_restored = hkh.restore_home_kit(T3, getattr(ua, 'video', None), getattr(ua, 'bands', None))
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
@@ -154,6 +156,7 @@ def main(argv=None):
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
+        wg.dump_json(dict(restored=home_restored), os.path.join(udir, 'home_kit_hue.json'), indent=1)
         wg.dump_json(rrp_rep, os.path.join(udir, 'rescue_role_prior.json'), indent=1)
         wg.dump_json(dup_rep, os.path.join(udir, 'duplicate_box_suppress.json'), indent=1)
         wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)

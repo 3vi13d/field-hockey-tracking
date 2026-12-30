@@ -35,6 +35,7 @@ MIN_SOURCE = 10
 MIN_SAMPLES = 3
 CONFIDENT = ("piece_confirmed", "single_digit_clean")
 SOURCE = "name_conserved"
+BACKFILL_SOURCE = "name_backfilled"
 
 
 def label_of(v):
@@ -366,13 +367,13 @@ def conserve(D, base, kit_report, tracks, inputs):
     reads = Reads(pre["reads"], set(inputs["roster"]), True) if pre else Reads(inputs["reads"], set(inputs["roster"]))
     log = dict(continuity=[], restarts=[], rejected=Counter())
 
-    def put(tid, frames, name):
+    def put(tid, frames, name, source=SOURCE):
         n = 0
         for fi in frames:
             key = (fi, tid)
             if key in drawn or fi not in boxes.get(tid, ()) or name in held[fi]:
                 continue
-            drawn[key] = (name, SOURCE)
+            drawn[key] = (name, source)
             held[fi][name] = tid
             n += 1
         return n
@@ -470,7 +471,7 @@ def conserve(D, base, kit_report, tracks, inputs):
             if n:
                 log["continuity"].append(dict(tid=tid, name=name, start=pb["start"], end=target[-1], frames=n, kind="appearance_cut"))
 
-    # 3. Restarts and crossings.
+    # 3. Restarts, crossings, and #25 backfill.
     app = Appearance(pre["hair"], None, boxes, pre["kit"]) if pre else Appearance(inputs["hair"], bands, boxes)
     sigs, amodel = learn_signatures(app, D["drawn"], piece_of, pieces)
     log["signatures"] = len(sigs)
@@ -500,44 +501,125 @@ def conserve(D, base, kit_report, tracks, inputs):
         d = np.hypot(fxy[a:b, 0] - p0[0], fxy[a:b, 1] - p0[1])
         return sum(1 for t in ftid[a:b][d <= 3.0].tolist() if t != tid and fi in boxes.get(t, ()))
 
-    starts = sorted((fs[0], i) for i, fs in visible.items() if len(fs) >= MIN_SAMPLES * 2)
-    start_frames = [s for s, _ in starts]
-
     def piece_names(i):
         tid = pieces[i]["tid"]
         return {label_of(drawn.get((f, tid))) for f in pieces[i]["frames"]} - {None}
 
-    # Losses: a named run that ends with its piece.
+    # 3a. Within-piece backfill (#25): once a piece has a confirmed name, fill earlier unnamed frames
+    # of that same unbroken piece (never overwriting an existing name, never crossing a teammate swap).
+    backfill_within = 0
+    backfill_backward = 0
+    backfill_events = []
+    for i, fs in visible.items():
+        pc = pieces[i]
+        tid = pc["tid"]
+        names = piece_names(i)
+        if len(names) != 1:
+            continue
+        name = next(iter(names))
+        if not home_kit(i):
+            continue
+        if reads.conflict(tid, pc["start"], pc["end"], name):
+            continue
+        first_idx = next((k for k, f in enumerate(fs) if label_of(drawn.get((f, tid))) == name), None)
+        if first_idx is None or first_idx == 0:
+            continue
+        target = []
+        prev = fs[first_idx]
+        for k in range(first_idx - 1, -1, -1):
+            f = fs[k]
+            gap = prev - f
+            if gap > 10 or (f, tid) in drawn or name in held.get(f, ()):
+                break
+            if gap > 4:
+                a0, a1 = pos(f, tid), pos(prev, tid)
+                if a0 is None or a1 is None or dist_m(a0, a1) > reach(gap):
+                    break
+                if crossed(tid, f - WINDOW, prev + WINDOW):
+                    break
+            elif crossed(tid, f - 2, prev + 2):
+                break
+            target.append(f)
+            prev = f
+        if target:
+            target.reverse()
+            n = put(tid, target, name, source=BACKFILL_SOURCE)
+            if n:
+                backfill_within += n
+                backfill_events.append(dict(kind="within_piece", tid=tid, name=name, start=target[0], end=target[-1], frames=n))
+
+    starts = sorted((fs[0], i) for i, fs in visible.items() if len(fs) >= MIN_SAMPLES * 2)
+    start_frames = [s for s, _ in starts]
+
+    def has_jump_cut(tid, frame):
+        return any(c.get("frame") == frame and c.get("reason") == "jump" for c in cuts.get(tid, ()))
+
+    def tracks_overlap(src, dst, lo, hi):
+        bs, bd = boxes.get(src, {}), boxes.get(dst, {})
+        for f in range(lo, hi + 1):
+            a, b = bs.get(f), bd.get(f)
+            if a is not None and b is not None:
+                if iou(a, b) >= 0.15:
+                    return True
+                pa, pb = pos(f, src), pos(f, dst)
+                if pa is not None and pb is not None and dist_m(pa, pb) <= 1.0:
+                    return True
+        return False
+
+    # Losses: a named run that ends with its piece, or drops out for >10 frames inside a piece.
     def losses(only):
         out = []
         for i in only:
             fs = visible[i]
             tid = pieces[i]["tid"]
-            name = label_of(drawn.get((fs[-1], tid)))
-            if name is None:
+            if len(fs) < MIN_SOURCE:
                 continue
-            last = fs[-1]
-            if name not in sigs or len(fs) < MIN_SOURCE:
+            named_idx = [k for k, f in enumerate(fs) if label_of(drawn.get((f, tid))) is not None]
+            if not named_idx:
                 continue
-            if any(held.get(f, {}).get(name, tid) != tid for f in range(last + 1, last + MAX_GAP + 1)):
-                continue
-            later = [f for f in range(last + 1, last + MAX_GAP + 1) if f in boxes[tid]]
-            if any(label_of(drawn.get((f, tid))) == name for f in later):
-                continue
-            # The same track carrying on unnamed is a cut, not a restart, unless it was cut at a crossing.
-            if len(later) > 5 and not any(c.get("kind") == "crossing_appearance" and last <= c.get("frame", -1) <= last + MAX_GAP
-                                          for c in cuts.get(tid, ())):
-                continue
-            run = [f for f in fs if label_of(drawn.get((f, tid))) == name]
-            if len(run) < MIN_SOURCE or reads.conflict(tid, run[0], last, name):
-                continue
-            out.append((last, i, name))
+            cand_idx = []
+            # Internal dropout > 10 frames after a named frame.
+            for k in named_idx:
+                if k + 1 < len(fs) and fs[k + 1] - fs[k] > 10:
+                    cand_idx.append(k)
+            # End of named run: piece end, early stop before a >10-frame dropout, or <=10-frame fading tail.
+            last_k = named_idx[-1]
+            if last_k == len(fs) - 1 or fs[last_k + 1] - fs[last_k] > 10 or fs[-1] - fs[last_k] <= 10:
+                if last_k not in cand_idx:
+                    cand_idx.append(last_k)
+
+            for k in cand_idx:
+                last = fs[k]
+                name = label_of(drawn.get((last, tid)))
+                if name is None or name not in sigs:
+                    continue
+                if any(held.get(f, {}).get(name, tid) != tid for f in range(last + 1, last + MAX_GAP + 1)):
+                    continue
+                if k == len(fs) - 1 or fs[-1] - last <= 10:
+                    later = [f for f in range(last + 1, last + MAX_GAP + 1) if f in boxes[tid]]
+                    if any(label_of(drawn.get((f, tid))) == name for f in later):
+                        continue
+                    # The same track carrying on unnamed is a cut, not a restart, unless it was cut at a crossing or jump.
+                    if len(later) > 5 and not (fs[-1] - last <= 10 and k < len(fs) - 1) and not any(
+                        (c.get("kind") == "crossing_appearance" or c.get("reason") == "jump")
+                        and last <= c.get("frame", -1) <= last + MAX_GAP
+                        for c in cuts.get(tid, ())
+                    ):
+                        continue
+                else:
+                    # Mid-piece dropout: confirm track actually vanished for >10 frames after last.
+                    if any(f in boxes[tid] for f in range(last + 1, last + 11)):
+                        continue
+                run = [f for f in fs[:k + 1] if label_of(drawn.get((f, tid))) == name]
+                if len(run) < MIN_SOURCE or reads.conflict(tid, run[0], last, name):
+                    continue
+                out.append((last, i, name))
         return sorted(out)
 
     done = set()
     fresh = list(visible)
-    for _ in range(3):
-        L = [x for x in losses(fresh) if x[1] not in done]
+    while True:
+        L = [x for x in losses(fresh) if (x[1], x[0]) not in done]
         fresh = []
         if not L:
             break
@@ -553,40 +635,65 @@ def conserve(D, base, kit_report, tracks, inputs):
         progress = False
         for g in groups:
             for x in g:
-                done.add(x[1])
+                done.add((x[1], x[0]))
             if len({x[2] for x in g}) != len(g):
                 continue
             cands = {}
+            cand_meta = {}
             for last, i, name in g:
                 src = pieces[i]["tid"]
                 p0 = pos(last, src)
                 if p0 is None:
                     continue
-                lo = bisect.bisect_left(start_frames, last - 10)
+                lo = bisect.bisect_left(start_frames, last - 30)
                 hi = bisect.bisect_right(start_frames, last + MAX_GAP)
                 for s, j in starts[lo:hi]:
                     dst = pieces[j]["tid"]
-                    if dst == src or j in (y[1] for y in g):
+                    if j in (y[1] for y in g):
                         continue
-                    # A restart is a track that appears, not a cut inside a running track.
-                    if any(f in boxes[dst] for f in range(s - 10, s)):
+                    if dst == src:
+                        # Allow same-track continuation only across an immediate jump cut.
+                        if not (0 < s - last <= 5 and has_jump_cut(dst, pieces[j]["start"])):
+                            continue
+                    else:
+                        # A restart is a track that appears, not a cut inside a running track.
+                        if any(f in boxes[dst] for f in range(s - 10, s)):
+                            continue
+                    fs_j = visible[j]
+                    after = [f for f in fs_j if f > last]
+                    if not after or after[0] - last > MAX_GAP:
                         continue
-                    p1 = pos(s, dst)
-                    if p1 is None or dist_m(p0, p1) > reach(s - last):
+                    # Must have unnamed frames after last and no conflicting name on piece j.
+                    pnames = piece_names(j)
+                    if not (pnames <= {name}):
+                        continue
+                    if not any((f, dst) not in drawn for f in after):
+                        continue
+                    if s < last - 10:
+                        if not tracks_overlap(src, dst, max(s, last - 30), last):
+                            continue
+                    ref_f = s if s >= last else after[0]
+                    p1 = pos(ref_f, dst)
+                    if p1 is None or dist_m(p0, p1) > reach(ref_f - last):
                         continue
                     cands.setdefault(j, set()).add(i)
-            cands = {j: s for j, s in cands.items() if not piece_names(j) and home_kit(j)
+                    cand_meta[(i, j)] = after[0]
+            cands = {j: s for j, s in cands.items() if home_kit(j)
                      and (visible[j][0], pieces[j]["tid"]) not in corrected}
             if not cands:
                 continue
             vec = {}
             for j in cands:
                 fs = visible[j]
-                vec[j] = app.vector(pieces[j]["tid"], fs[0], fs[0] + SAMPLE)
+                # Prefer appearance right at handover if piece j started earlier overlapping src.
+                after_starts = [cand_meta[(i, j)] for i in cands[j] if (i, j) in cand_meta]
+                a0 = min(after_starts) if after_starts else fs[0]
+                v = app.vector(pieces[j]["tid"], a0, a0 + SAMPLE) if a0 > fs[0] else None
+                vec[j] = v if v is not None else app.vector(pieces[j]["tid"], fs[0], fs[0] + SAMPLE)
             ref, loc = {}, {}
             for last, i, name in g:
                 src = pieces[i]["tid"]
-                named = np.asarray([f for f in visible[i] if f >= last - 2 * SAMPLE and label_of(drawn.get((f, src))) == name])
+                named = np.asarray([f for f in visible[i] if last - 2 * SAMPLE <= f <= last and label_of(drawn.get((f, src))) == name])
                 local = app.vector(src, last - 2 * SAMPLE, last, named)
                 loc[i] = local
                 sig = sigs[name]
@@ -645,11 +752,12 @@ def conserve(D, base, kit_report, tracks, inputs):
                     continue
                 pairs = [(x, j, distance(ref[x[1]], vec[j], amodel)) for x, j in zip(g, options[0][1]) if j is not None]
             for (last, i, name), j, d in pairs:
+                src = pieces[i]["tid"]
                 dst = pieces[j]["tid"]
                 fs = [f for f in visible[j] if f > last]
                 if not fs:
                     continue
-                if loc[i] is not None and distance(loc[i], vec[j], amodel) > 1.6:
+                if dst != src and loc[i] is not None and distance(loc[i], vec[j], amodel) > 1.6:
                     log["rejected"]["restart differs from the player before the loss"] += 1
                     continue
                 if reads.conflict(dst, fs[0], fs[-1], name):
@@ -669,17 +777,125 @@ def conserve(D, base, kit_report, tracks, inputs):
                             end = k
                             break
                 for k, f in enumerate(fs[:end]):
-                    if name in held.get(f, ()):
+                    holder = held.get(f, {}).get(name)
+                    if holder is not None and holder != dst:
+                        # Allow skipping frames where the source track itself flickers back on the same player.
+                        if holder == src:
+                            pa, pb = pos(f, src), pos(f, dst)
+                            if pa is not None and pb is not None and dist_m(pa, pb) <= 1.5:
+                                continue
                         end = k
                         break
                 n = put(dst, fs[:end], name)
                 if n:
                     progress = True
                     fresh.append(j)
-                    log["restarts"].append(dict(src=pieces[i]["tid"], dst=dst, name=name, start=fs[0], end=fs[end - 1],
+                    log["restarts"].append(dict(src=src, dst=dst, name=name, start=fs[0], end=fs[end - 1],
                                                 frames=n, distance=round(d, 2), group=len(g)))
         if not progress:
             break
+
+    # 3b. Backward restart handover (#25): when a confirmed named piece starts right where an
+    # unnamed same-team piece ended, carry the name backward onto that preceding piece.
+    ends = sorted((fs[-1], i) for i, fs in visible.items() if len(fs) >= MIN_SAMPLES * 2)
+    end_frames = [e for e, _ in ends]
+    for j, fs_j in visible.items():
+        dst = pieces[j]["tid"]
+        if len(fs_j) < MIN_SOURCE:
+            continue
+        pnames = piece_names(j)
+        if len(pnames) != 1:
+            continue
+        name = next(iter(pnames))
+        first = fs_j[0]
+        if label_of(drawn.get((first, dst))) != name or name not in sigs:
+            continue
+        # Only backfill from a true piece start (not a cut inside a running track).
+        if any(f in boxes[dst] for f in range(first - 10, first)):
+            continue
+        if any(held.get(f, {}).get(name, dst) != dst for f in range(max(0, first - MAX_GAP), first)):
+            continue
+        if crowd(first, dst) >= CROWD:
+            continue
+        if reads.conflict(dst, first, fs_j[-1], name):
+            continue
+        p1 = pos(first, dst)
+        if p1 is None:
+            continue
+        lo = bisect.bisect_left(end_frames, first - 10)
+        hi = bisect.bisect_right(end_frames, first + 10)
+        bcands = []
+        for e, i in ends[lo:hi]:
+            src = pieces[i]["tid"]
+            if src == dst or piece_names(i) or not home_kit(i):
+                continue
+            if (visible[i][-1], src) in corrected:
+                continue
+            if any(f in boxes[src] for f in range(e + 1, e + 11)):
+                continue
+            p0 = pos(e, src)
+            if p0 is None or dist_m(p0, p1) > reach(first - e):
+                continue
+            bcands.append((e, i))
+        if not bcands:
+            continue
+        named_j = np.asarray([f for f in fs_j if f <= first + 2 * SAMPLE and label_of(drawn.get((f, dst))) == name])
+        vec_dst = app.vector(dst, first, first + 2 * SAMPLE, named_j)
+        sig = sigs[name]
+        if vec_dst is not None:
+            ref_j = np.where(np.isfinite(vec_dst) & np.isfinite(sig), 0.5 * (vec_dst + sig), np.where(np.isfinite(sig), sig, vec_dst))
+        else:
+            ref_j = sig
+        scored = []
+        for e, i in bcands:
+            src = pieces[i]["tid"]
+            v = app.vector(src, e - 2 * SAMPLE, e)
+            d = distance(ref_j, v, amodel)
+            if math.isfinite(d):
+                scored.append((d, e, i, v))
+        if not scored:
+            continue
+        scored.sort(key=lambda x: x[0])
+        if scored[0][0] > MATCH:
+            continue
+        if len(scored) > 1 and scored[1][0] - scored[0][0] < 0.3:
+            continue
+        d, e, i, v = scored[0]
+        src = pieces[i]["tid"]
+        if vec_dst is not None and distance(vec_dst, v, amodel) > 1.6:
+            continue
+        fs_i = [f for f in visible[i] if f < first]
+        if not fs_i or reads.conflict(src, fs_i[0], fs_i[-1], name):
+            continue
+        # Walk backward from the end of piece i until a gap > 10, appearance STOP, or name held.
+        target = [fs_i[-1]]
+        nxt = fs_i[-1] - SAMPLE
+        for k in range(len(fs_i) - 2, -1, -1):
+            f = fs_i[k]
+            if fs_i[k + 1] - f > 10:
+                break
+            if name in held.get(f, ()):
+                break
+            if f <= nxt:
+                nxt = f - SAMPLE
+                vw = app.vector(src, max(0, f - SAMPLE), f)
+                if vw is not None and distance(ref_j, vw, amodel) > STOP:
+                    break
+            target.append(f)
+        target.reverse()
+        n = put(src, target, name, source=BACKFILL_SOURCE)
+        if n:
+            backfill_backward += n
+            backfill_events.append(dict(kind="backward_handover", src=src, dst=dst, name=name,
+                                        start=target[0], end=target[-1], frames=n, distance=round(d, 2)))
+
+    log["backfill"] = dict(
+        within_piece_frames=backfill_within,
+        backward_handover_frames=backfill_backward,
+        total_added=backfill_within + backfill_backward,
+        changed=0,
+        events=backfill_events,
+    )
 
     log["rejected"] = dict(log["rejected"])
     out = dict(D)

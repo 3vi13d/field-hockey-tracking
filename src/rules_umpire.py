@@ -124,6 +124,8 @@ def main(argv=None):
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
+        import duplicate_box_suppress as dbs
+        dup_rep = dbs.suppress(T3, D3)
         # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
         names_rep = dnt.apply(T3, D3, dnt.roster_names(root))
         run = wg.new_run_dir(root, 'rules_umpire')
@@ -140,6 +142,7 @@ def main(argv=None):
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
+        wg.dump_json(dup_rep, os.path.join(udir, 'duplicate_box_suppress.json'), indent=1)
         wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)
         if seed is not None:
             wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)

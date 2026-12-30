@@ -89,5 +89,41 @@ class NameConservationTest(unittest.TestCase):
         np.testing.assert_allclose(nc.nanmedian(X), [2, 3, np.nan])
 
 
+
+    def test_within_piece_backfill_fills_unnamed_without_overwriting(self):
+        spans = {1: (0, 80, 10, 120), 2: (100, 180, 50, 60)}
+        D, B, T, I = scene(spans, {2: ('3', 'piece_confirmed')})
+        # Track 1 confirmed only on frames 40..80
+        for f in range(40, 81):
+            D['drawn'][(f, 1)] = ('7', 'piece_confirmed')
+        out, rep = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(rep['backfill']['changed'], 0)
+        self.assertEqual(rep['backfill']['within_piece_frames'], 40)
+        for f in range(0, 40):
+            self.assertEqual(out['drawn'][(f, 1)], ('7', nc.BACKFILL_SOURCE))
+        for f in range(40, 81):
+            self.assertEqual(out['drawn'][(f, 1)], ('7', 'piece_confirmed'))
+
+    def test_backward_handover_names_preceding_track(self):
+        spans = {1: (0, 60, 10, 120), 2: (61, 130, 10.2, 120), 3: (200, 260, 50, 60)}
+        D, B, T, I = scene(spans, {2: ('7', 'piece_confirmed'), 3: ('3', 'piece_confirmed')})
+        out, rep = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(rep['backfill']['changed'], 0)
+        self.assertGreater(rep['backfill']['backward_handover_frames'], 50)
+        self.assertEqual(out['drawn'][(0, 1)], ('7', nc.BACKFILL_SOURCE))
+        self.assertEqual(out['drawn'][(60, 1)], ('7', nc.BACKFILL_SOURCE))
+
+    def test_multi_hop_chain_beyond_three_hops(self):
+        # 5 sequential hops: 1 -> 2 -> 3 -> 4 -> 5 -> 6 (beyond the old 3-hop cap)
+        spans = {
+            1: (0, 49, 10, 120), 2: (50, 99, 10.1, 120), 3: (100, 149, 10.2, 120),
+            4: (150, 199, 10.3, 120), 5: (200, 249, 10.4, 120), 6: (250, 299, 10.5, 120),
+            9: (400, 499, 60, 60),
+        }
+        D, B, T, I = scene(spans, {1: ('7', 'piece_confirmed'), 9: ('3', 'piece_confirmed')})
+        out, _ = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(out['drawn'][(275, 6)], ('7', nc.SOURCE))
+
+
 if __name__ == "__main__":
     unittest.main()

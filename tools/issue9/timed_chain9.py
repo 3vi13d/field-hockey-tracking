@@ -4,6 +4,7 @@ from pathlib import Path
 
 original_import = builtins.__import__
 original_run = runpy.run_path
+installed = False
 
 def timed_run(path, *args, **kwargs):
     name = Path(str(path)).name
@@ -17,8 +18,9 @@ def timed_run(path, *args, **kwargs):
     return original_run(path, *args, **kwargs)
 
 def timed_conserve_import(name, *args, **kwargs):
+    global installed
     module = original_import(name, *args, **kwargs)
-    if name == "rules_umpire" and not getattr(module, "_issue9_timed", False):
+    if name == "rules_umpire" and not installed and hasattr(module, "conserve"):
         original = module.conserve
         def conserve(*a, **k):
             t = time.perf_counter()
@@ -27,7 +29,7 @@ def timed_conserve_import(name, *args, **kwargs):
             finally:
                 print("NC_TIME", time.perf_counter() - t, flush=True)
         module.conserve = conserve
-        module._issue9_timed = True
+        installed = True
     return module
 
 builtins.__import__ = timed_conserve_import

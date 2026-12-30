@@ -171,7 +171,7 @@ def main(argv=None):
                 f.write(json.dumps(fixed))
         # Restore named boxes after the ball stage so ball output stays based on the original tracks.
         import named_low_confidence as nlc
-        low_rep = nlc.keep_named(T3, D3)
+        low_rep = nlc.keep_named(T3, D3, roster_rules=nlc.load_roster_rules(root))
         with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
             f.write(json.dumps(T3))
         wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)

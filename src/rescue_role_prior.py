@@ -396,7 +396,15 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
                 return None
             return float(np.dot(np.asarray(ab, float) - away, axis) / den)
         scores = [sc for sc in (chroma_score(mid), chroma_score(up)) if sc is not None]
-        return bool(scores) and max(scores) >= 0.90
+        if scores and max(scores) >= 0.90:
+            return True
+        # Keep the previous kit decision when brightness-band clustering already
+        # called the box home, so existing rescued names are not dropped.
+        med = nc.nanmedian(r[:, kit_columns]).tolist()
+        for model in kit_models:
+            if nearest_team(med, model) != req_team:
+                return False
+        return True
 
     D_out = dict(D_map)
     used_in_frame = defaultdict(set)

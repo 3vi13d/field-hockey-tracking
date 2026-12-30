@@ -16,7 +16,7 @@ def lab(v):
 def src_of(v):
     return v[1] if isinstance(v, tuple) and len(v) > 1 else None
 
-from single_digit_width import FALLBACK_MIN_STRONG, FallbackKit, choose, choose_fallback, choose_piece
+from single_digit_width import FALLBACK_DIGITS, STRONG_CF, FALLBACK_MIN_STRONG, FallbackKit, choose, choose_fallback, choose_piece
 
 def team_lab(X, part):
     mu = np.array(part['mu']); sd = np.array(part['sd']); C = np.array(part['centres']); tc = np.array(part['team'])
@@ -98,19 +98,35 @@ def fallback_rows(p, rows):
     global boxes
     if len(rows) < FALLBACK_MIN_STRONG:
         return rows
+    # Avoid loading fallback inputs unless some digit has enough strong reads.
+    strong = Counter()
+    for r in rows:
+        d = str(r['digit'])
+        if d in FALLBACK_DIGITS and float(r['cf']) >= STRONG_CF:
+            strong[d] += 1
+    if not strong or max(strong.values()) < FALLBACK_MIN_STRONG:
+        return []
     if boxes is None:
-        wanted = {(int(r['frame']), int(r['tid'])) for rs in by_piece.values() for r in rs}
+        wanted = defaultdict(set)
+        for rs in by_piece.values():
+            for r in rs:
+                wanted[int(r['frame'])].add(int(r['tid']))
         boxes = {}
+        get = wanted.get
         for f in T['frames']:
-            fi = f['win_frame']
-            for t in f['tracks']:
-                key = (fi, t['track_id'])
-                if key in wanted:
-                    boxes[key] = t['bbox']
+            ids = get(f['win_frame'])
+            if ids is not None:
+                fi = f['win_frame']
+                for t in f['tracks']:
+                    tid = t['track_id']
+                    if tid in ids:
+                        boxes[(fi, tid)] = t['bbox']
         reads_for_conflict = pickle.load(open(f'{ROOT}/v6_9/work/digit_reads.pkl', 'rb'))
         for (tid, fi), rr in reads_for_conflict.items():
             for txt, cf in rr:
-                track_reads[int(tid)].append((str(txt), float(cf)))
+                txt = str(txt)
+                if len(txt) >= 2:
+                    track_reads[int(tid)].append((txt, float(cf)))
     out = []
     for r in rows:
         gm = r.get('geom')

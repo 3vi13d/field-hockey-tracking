@@ -157,10 +157,15 @@ class FallbackKit:
     def __init__(self, rows, teams, drawn):
         home, away = [], []
         step = max(1, len(rows) // 10000)
-        for i in range(0, len(rows), step):
-            key = (int(rows[i, 0]), int(rows[i, 1]))
-            team = teams.get(key)
-            value = drawn.get(key)
+        sample = np.asarray(rows)[::step, :2].astype(int).tolist()
+        teams_get, drawn_get = teams.get, drawn.get
+        for j, (fi, tid) in enumerate(sample):
+            i = j * step
+            key = (fi, tid)
+            team = teams_get(key)
+            if team != "A" and team != "B":
+                continue
+            value = drawn_get(key)
             named = value is not None and (value[0] if isinstance(value, tuple) else value) is not None
             if team == "A" and named:
                 home.append(i)

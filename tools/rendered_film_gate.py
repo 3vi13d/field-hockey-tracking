@@ -185,36 +185,63 @@ def film_shows_name(film, t, number, names, sx, sy):
 
 KNOWN_FAILURES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rendered_film_known_failures.json")
 # Adding an exception requires an explicit change here and a new approval; clearing entries needs no code change.
-ALLOWED_KNOWN_FAILURES = frozenset({
-    ("mc", "mc_corrections", "ed_5245_1215", "tracked on #5 label overlap"),
-    ("mc", "mc_corrections", "ed_67_f2338_correct", "tracked on #5 label overlap"),
-    ("dn", "umpire_identity_count", "frame:9287", "tracked on #24 duplicate umpire box"),
-    ("dn", "umpire_identity_count", "frame:9288", "tracked on #24 duplicate umpire box"),
-    ("dn", "umpire_identity_count", "frame:9289", "tracked on #24 duplicate umpire box"),
-    ("dn", "umpire_identity_count", "frame:9290", "tracked on #24 duplicate umpire box"),
-})
+# The exact list approved by Ed Cortis. Removing or editing an entry requires a recorded approval.
+PROTECTED_KNOWN_FAILURES = (('dn', 'umpire_identity_count', 'frame:9287', 'tracked on #24 duplicate umpire box'),
+    ('dn', 'umpire_identity_count', 'frame:9288', 'tracked on #24 duplicate umpire box'),
+    ('dn', 'umpire_identity_count', 'frame:9289', 'tracked on #24 duplicate umpire box'),
+    ('dn', 'umpire_identity_count', 'frame:9290', 'tracked on #24 duplicate umpire box'),
+    ('mc', 'mc_corrections', 'ed_sadie_13_early', "tracked on #23/#8; removal needs Ed's yes"),
+    ('mc', 'mc_corrections', 'ed_61_13', "tracked on #23/#8; removal needs Ed's yes"),
+    ('mc', 'mc_corrections', 'ed_68_lauren', "tracked on #23/#8; removal needs Ed's yes"),
+    ('mc', 'mc_corrections', 'ed_71_named', "tracked on #23/#8; removal needs Ed's yes"),
+    ('mc', 'mc_corrections', 'ed_1215_5095', "tracked on #23/#8; removal needs Ed's yes"),
+    ('mc', 'mc_corrections', 'ed_double21_1143_clash', "tracked on #23/#8; removal needs Ed's yes"),
+    ('mc', 'mc_corrections', 'ed_1143_later_13', "tracked on #23/#8; removal needs Ed's yes"))
+ALLOWED_KNOWN_FAILURES = frozenset(PROTECTED_KNOWN_FAILURES)
+# Only these MC cases may also fail name scoring, and only because the expected player is unnamed.
+KNOWN_UNNAMED_MC = frozenset(('ed_sadie_13_early', 'ed_61_13', 'ed_68_lauren', 'ed_71_named', 'ed_1215_5095'))
+
+
+def _kf(e):
+    if not isinstance(e, dict) or set(e) != {"game", "check", "id", "tracking"}:
+        raise ValueError(f"invalid known-failure entry: {e}")
+    if not all(isinstance(e[x], str) and e[x].strip() for x in e):
+        raise ValueError(f"invalid known-failure entry: {e}")
+    return (e["game"], e["check"], e["id"], e["tracking"])
 
 
 def known_failures(game, path=KNOWN_FAILURES_FILE, check="mc_corrections"):
-    """Exact correction ids allowed to fail on this game. Any malformed or unknown entry fails the gate closed."""
+    """Exact correction ids allowed to fail on this game. Any malformed or unapproved change fails the gate closed."""
     with open(path) as f:
         data = json.load(f)
-    if not isinstance(data, dict) or set(data) != {"note", "clearing_requirement", "known_failures"}:
+    if not isinstance(data, dict) or set(data) != {"note", "clearing_requirement", "known_failures", "approved_changes"}:
         raise ValueError("invalid known-failures file")
-    if not isinstance(data["known_failures"], list):
-        raise ValueError("known_failures must be a list")
-    out = []
-    for e in data["known_failures"]:
-        if not isinstance(e, dict) or set(e) != {"game", "check", "id", "tracking"}:
-            raise ValueError(f"invalid known-failure entry: {e}")
-        key = (e["game"], e["check"], e["id"], e["tracking"])
-        if key not in ALLOWED_KNOWN_FAILURES:
-            raise ValueError(f"known-failure entry is not approved: {e}")
-        if e["game"] == game and e["check"] == check:
-            if e["id"] in [x["id"] for x in out]:
-                raise ValueError(f"duplicate known-failure entry: {e}")
-            out.append(e)
-    return out
+    if not isinstance(data["known_failures"], list) or not isinstance(data["approved_changes"], list):
+        raise ValueError("known_failures and approved_changes must be lists")
+    expected = list(PROTECTED_KNOWN_FAILURES)
+    for change in data["approved_changes"]:
+        fields = {"before", "after", "approved_by", "approved_at", "note"}
+        if not isinstance(change, dict) or set(change) != fields:
+            raise ValueError("changing known failures requires an explicit Ed approval note")
+        before = _kf(change["before"])
+        after = None if change["after"] is None else _kf(change["after"])
+        if (change["approved_by"] != "Ed Cortis"
+                or not isinstance(change["approved_at"], str) or not change["approved_at"].strip()
+                or not isinstance(change["note"], str)
+                or "Ed approved" not in change["note"]
+                or before[2] not in change["note"]):
+            raise ValueError("changing known failures requires an explicit note saying Ed approved the named case")
+        if before not in expected or before == after:
+            raise ValueError(f"invalid known-failure change: {change}")
+        expected[expected.index(before)] = after
+        expected = [e for e in expected if e is not None]
+    actual = [_kf(e) for e in data["known_failures"]]
+    ids = [e[:3] for e in actual]
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate known-failure entry")
+    if actual != expected:
+        raise ValueError("known-failures list changed without an explicit Ed approval note")
+    return [e for e in data["known_failures"] if e["game"] == game and e["check"] == check]
 
 
 def main():

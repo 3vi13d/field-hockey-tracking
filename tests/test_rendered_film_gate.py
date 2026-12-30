@@ -11,7 +11,9 @@ import promotion_qa_gate as pq
 
 class KnownFailures(unittest.TestCase):
     def test_exact_list(self):
-        self.assertEqual(fg.known_failures("mc"), [])
+        mc = fg.known_failures("mc")
+        self.assertEqual([e["id"] for e in mc], ['ed_sadie_13_early', 'ed_61_13', 'ed_68_lauren', 'ed_71_named', 'ed_1215_5095', 'ed_double21_1143_clash', 'ed_1143_later_13'])
+        self.assertTrue(all(e["tracking"] == "tracked on #23/#8; removal needs Ed's yes" for e in mc))
         self.assertEqual(fg.known_failures("dn"), [])
         dn = fg.known_failures("dn", check="umpire_identity_count")
         self.assertEqual([e["id"] for e in dn], ["frame:9287", "frame:9288", "frame:9289", "frame:9290"])
@@ -33,6 +35,31 @@ class KnownFailures(unittest.TestCase):
             {"game": "mc", "check": "mc_corrections", "id": "other", "tracking": "tracked on #5 label overlap"}))
         self.check_invalid(lambda d: d.update(threshold=0.5))
         self.check_invalid(lambda d: d["known_failures"][0].update(game="mc"))
+
+    def test_removing_or_editing_known_failures_needs_ed_approval(self):
+        self.check_invalid(lambda d: d["known_failures"].pop())
+        self.check_invalid(lambda d: d["known_failures"].pop(0))
+        self.check_invalid(lambda d: d["known_failures"][-1].update(tracking="fixed"))
+        self.check_invalid(lambda d: d.pop("approved_changes"))
+
+        def change(d, **kw):
+            before = d["known_failures"].pop()
+            c = dict(before=before, after=None, approved_by="Ed Cortis", approved_at="2026-12-29",
+                     note="Ed approved removing " + before["id"])
+            c.update(kw)
+            d["approved_changes"].append(c)
+
+        self.check_invalid(lambda d: change(d, note=""))
+        self.check_invalid(lambda d: change(d, approved_by="someone else"))
+        self.check_invalid(lambda d: change(d, note="Ed approved removing another case"))
+        with open(fg.KNOWN_FAILURES_FILE) as f:
+            d = json.load(f)
+        change(d)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "k.json")
+            with open(p, "w") as f:
+                json.dump(d, f)
+            self.assertEqual(len(fg.known_failures("mc", p)), 6)
 
     def test_promotion_requires_film_and_previous_cases(self):
         self.assertTrue(pq.evaluate_film("dn", None, {}))

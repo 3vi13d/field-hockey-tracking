@@ -348,58 +348,11 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
 
     kit_columns = [0, 1, 2, 6, 7, 8]
 
-    def _chroma_centres():
-        """Learned shirt hue/chroma of the home and away kits. Brightness is ignored."""
-        shirt = cmodel.get("shirt")
-        if not shirt:
-            return None
-        mu = np.asarray(shirt["mu"], float)
-        sd = np.asarray(shirt["sd"], float)
-        centres = np.asarray(shirt["centres"], float)
-        teams = list(shirt["team"])
-        out = {}
-        for z, team in zip(centres, teams):
-            out[team] = np.array([mu[1] + z[1] * sd[1], mu[2] + z[2] * sd[2]])
-        if "A" not in out or "B" not in out:
-            return None
-        axis = out["A"] - out["B"]
-        if float(np.hypot(axis[0], axis[1])) < 3.0:
-            return None
-        out["axis"] = axis
-        return out
-
-    chroma_model = _chroma_centres()
-
     def home_kit_uncached(tid, lo, hi):
         r, _ = kitrows.rows(tid, lo, hi)
-        if len(r) < 3 or chroma_model is None:
+        if len(r) < 3:
             return False
-        # Lower shirt (mid band) hue/chroma, the same signal as the home-kit restore.
-        mid = nc.nanmedian(r[:, [4, 5]])
-        up = nc.nanmedian(r[:, [1, 2]])
-        sock = nc.nanmedian(r[:, [7, 8]])
-        if not np.isfinite(mid).all():
-            return False
-        if np.isfinite(up).all() and np.isfinite(sock).all():
-            chroma = float(np.hypot(up[0], up[1]))
-            if chroma <= 12.0 and float(sock[0]) >= 8.0:
-                return False
-        axis = chroma_model["axis"]
-        home = chroma_model["A"] if req_team == "A" else chroma_model["B"]
-        away = chroma_model["B"] if req_team == "A" else chroma_model["A"]
-        axis = home - away
-        den = float(np.dot(axis, axis))
-        if den < 1e-6:
-            return False
-        def chroma_score(ab):
-            if not np.isfinite(ab).all():
-                return None
-            return float(np.dot(np.asarray(ab, float) - away, axis) / den)
-        scores = [sc for sc in (chroma_score(mid), chroma_score(up)) if sc is not None]
-        if scores and max(scores) >= 0.90:
-            return True
-        # Keep the previous kit decision when brightness-band clustering already
-        # called the box home, so existing rescued names are not dropped.
+        # Only shirt and sock samples are needed for this check.
         med = nc.nanmedian(r[:, kit_columns]).tolist()
         for model in kit_models:
             if nearest_team(med, model) != req_team:

@@ -1,0 +1,121 @@
+{
+ "about": "Required for every promotion. Approved by Ed Cortis at 7:49 PM PT 29 Dec 2026.",
+ "qa_gate": "/Users/edcortis/fieldhockey/AI/tam_vs_mc_q1_analysis/promotion_qa_label_layout_20261229_211442/pre_delivery/pre_delivery_qa_gate_v8.py",
+ "required": {
+  "dn": {
+   "cases": [
+    "dn_0003_t5_laila_3",
+    "dn_0003_t6_sadie_4",
+    "dn_0020_josie_ava_swap",
+    "dn_0027_t725_delnorte_not_tam",
+    "dn_0044_ella_carry_over",
+    "dn_0050_ava_carry_over",
+    "dn_0050_t27_umpire_not_player",
+    "dn_0147_t106_umpire_not_player",
+    "dn_0435_gk_tag_wrong_player",
+    "dn_0435_t292_umpire_not_player",
+    "dn_0506_two_gk_same_end",
+    "dn_0506_t315_coach_not_player",
+    "dn_0510_gk_tag_on_328",
+    "dn_single_digit_t1763_never_1",
+    "dn_single_digit_2_ella",
+    "dn_single_digit_2_ella_confusion",
+    "dn_single_digit_3_laila",
+    "dn_single_digit_3_laila_confusion",
+    "dn_single_digit_4_sadie",
+    "dn_single_digit_4_sadie_confusion",
+    "dn_single_digit_t543_never_7",
+    "dn_single_digit_9_sierra",
+    "dn_single_digit_9_sierra_confusion",
+    "dn_single_digit_not_on_11",
+    "dn_single_digit_not_on_13",
+    "dn_single_digit_not_on_14",
+    "dn_single_digit_not_on_20",
+    "dn_single_digit_not_on_21",
+    "dn_single_digit_not_on_22",
+    "dn_single_digit_not_on_24",
+    "dn_single_digit_t84_seg_056_058_switch",
+    "dn_0006_t6_sadie_4_stays_named",
+    "dn_0023_t5_laila_3_stays_named",
+    "dn_0026_josie_laila_crossing",
+    "dn_0218_t133_delnorte_not_tam",
+    "dn_0051_t58_delnorte_not_tam",
+    "dn_0218_t1004_tam_stays_tam"
+   ]
+  },
+  "mc": {
+   "cases": [
+    "mc_single_digit_2_ella_confusion",
+    "mc_single_digit_4_sadie",
+    "mc_single_digit_4_sadie_confusion",
+    "mc_single_digit_5_spencer",
+    "mc_single_digit_5_spencer_confusion",
+    "mc_single_digit_8_abigail",
+    "mc_single_digit_8_abigail_confusion",
+    "mc_single_digit_not_on_11",
+    "mc_single_digit_not_on_13",
+    "mc_single_digit_not_on_14",
+    "mc_single_digit_not_on_20",
+    "mc_single_digit_not_on_21",
+    "mc_single_digit_not_on_22"
+   ],
+   "corrections": [
+    "ed_sadie_13_early",
+    "ed_1168_14",
+    "ed_5_f14",
+    "ed_61_13",
+    "ed_68_lauren",
+    "ed_71_named",
+    "ed_1215_5095",
+    "ed_5245_chloe_22",
+    "ed_5245_1215",
+    "ed_67_f1918_correct",
+    "ed_67_f2068_correct",
+    "ed_67_f2338_correct",
+    "ed_f2068_adjacent_not_21",
+    "ed_double21_1143_clash",
+    "reg_f2068_at_most_one_21",
+    "reg_double21_clash_once_per_frame",
+    "ed_1143_later_13",
+    "reg_v61_split_1143"
+   ]
+  }
+ },
+ "preexisting_qa_failures": {
+  "dn": [
+   "keeper_missing_near_goal",
+   "static_turf_mark_locks",
+   "umpire_player_flips"
+  ],
+  "mc": [
+   "keeper_missing_near_goal",
+   "propagated_name_conflict"
+  ]
+ },
+ "preexisting_note": "Pre-delivery QA failures already present on the d5ab556 promoted films. They remain recorded in the pre-delivery report; any other failure blocks promotion.",
+ "score_floors": {
+  "scorer_version": "unnamed_is_miss_v2",
+  "note": "Promotion floors use separate precision and corrected coverage. Precision: correct names among drawn scorable names. Coverage: correct names among those names plus unnamed segments where a name was expected. Future promotions must not lower coverage.",
+  "dn": {
+   "precision": null,
+   "coverage": {
+    "numerator": 33,
+    "denominator": 73
+   }
+  },
+  "mc": {
+   "precision": {
+    "minimum_pct": 90
+   },
+   "coverage": {
+    "numerator": 73,
+    "denominator": 127
+   }
+  },
+  "mc_corrections": {
+   "total": 18,
+   "minimum_passed": 13
+  },
+  "dn_label_correction": "/Users/edcortis/fieldhockey/AI/tam_vs_delnorte_q2_analysis/seg_007_josie_labels_20261229_155306/eval_v6_0_segment_label_corrections_seg_007_josie_20261229.json"
+ }
+}

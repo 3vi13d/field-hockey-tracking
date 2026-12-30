@@ -45,4 +45,7 @@ class CorrectedScorer(unittest.TestCase):
                 got = [r["passed"] for r in env["score_corrections"]({(1, 61): ("21", "ok")})]
                 self.assertEqual(got[3:], [False, False])
                 s = env["score"]({"a": "4"})
-                self.assertEqual((s["precision_num"], s["precision_den"], s["misses_n"], len(s["wrong"])), (1, 2, 1, 0))
+                self.assertEqual((s["precision_num"], s["precision_den"], s["misses_n"], len(s["wrong"])), (1, 1, 1, 0))
+                self.assertEqual((s["coverage_num"], s["coverage_den"]), (1, 2))
+                s = env["score"]({"a": "4", "b": "5"})
+                self.assertEqual((s["precision_num"], s["precision_den"], s["coverage_num"], s["coverage_den"]), (1, 2, 1, 2))

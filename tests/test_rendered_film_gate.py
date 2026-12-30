@@ -78,6 +78,18 @@ class KnownFailures(unittest.TestCase):
         self.assertTrue(check("ed_61_13", False))
         self.assertTrue(check("ed_1168_14", True))
 
+    def test_precision_and_coverage_floors_are_separate(self):
+        floors = dict(scorer_version="v", dn=dict(precision=None, coverage=dict(numerator=33, denominator=73)),
+                      mc=dict(precision=dict(minimum_pct=90), coverage=dict(numerator=73, denominator=127)),
+                      mc_corrections=dict(total=18, minimum_passed=13))
+        good = dict(scorer_version="v", precision_num=73, precision_den=78, coverage_num=73, coverage_den=127,
+                    corrections_n=18, corrections_passed=13, corrections_failed=["ed_61_13"])
+        self.assertFalse(pq.score_floor_problems("mc", good, floors))
+        self.assertTrue(pq.score_floor_problems("mc", dict(good, precision_num=60, precision_den=78), floors))
+        self.assertTrue(pq.score_floor_problems("mc", dict(good, coverage_num=72), floors))
+        self.assertTrue(pq.score_floor_problems("mc", dict(good, corrections_failed=["ed_1168_14"]), floors))
+        self.assertTrue(pq.score_floor_problems("mc", {}, floors))
+
     def test_dn_umpire_duplicates_only_listed_frames(self):
         def check(frames, **kw):
             c = dict(status="FAIL", duplicate_label_frames=len(frames), duplicate_label_frame_ids=frames, label_switches=0)

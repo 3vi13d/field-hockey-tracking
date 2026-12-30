@@ -91,6 +91,83 @@ def evaluate_pre_delivery(game, checks, preexisting):
     return known, blocking, extra
 
 
+def score_floor_problems(game, score, floors):
+    """Precision and coverage are separate; coverage may not fall below the promoted baseline."""
+    if not isinstance(score, dict) or score.get("scorer_version") != floors["scorer_version"]:
+        return [f"{game}: corrected score missing"]
+    problems = []
+    f = floors[game]
+    try:
+        pn, pd = score["precision_num"], score["precision_den"]
+        cn, cd = score["coverage_num"], score["coverage_den"]
+        if not pd or not cd:
+            return [f"{game}: empty score denominator"]
+        if f.get("precision") and 100 * pn < f["precision"]["minimum_pct"] * pd:
+            problems.append(f"{game}: precision {pn}/{pd} is below {f['precision']['minimum_pct']}%")
+        base = f["coverage"]
+        if cn * base["denominator"] < base["numerator"] * cd:
+            problems.append(f"{game}: coverage {cn}/{cd} is below {base['numerator']}/{base['denominator']}")
+    except (KeyError, TypeError):
+        problems.append(f"{game}: precision or coverage missing")
+    if game == "mc":
+        if score.get("corrections_n") != floors["mc_corrections"]["total"]:
+            problems.append("mc: corrected corrections not scored")
+        elif score.get("corrections_passed", -1) < floors["mc_corrections"]["minimum_passed"]:
+            problems.append(f"mc: corrections {score.get('corrections_passed')}/{score['corrections_n']} below floor")
+        failed = score.get("corrections_failed", [])
+        try:
+            sys.path.insert(0, str(HERE))
+            import rendered_film_gate as fg
+            allowed = {e["id"] for e in fg.known_failures("mc") if e["id"] in fg.KNOWN_UNNAMED_MC}
+        except (OSError, ValueError, TypeError, ImportError) as e:
+            return problems + [f"known-failures list invalid: {e}"]
+        finally:
+            if str(HERE) in sys.path:
+                sys.path.remove(str(HERE))
+        extra = [c for c in failed if c not in allowed]
+        if extra:
+            problems.append(f"mc: failed corrections not on the known-failures list: {extra}")
+    return problems
+
+
+def score_inputs(game, g, root, drawn, run, floors):
+    live = (Path(root) / "v6_5" / "score_names.py" if game == "mc"
+            else Path(root) / "v6_14_camera_pan" / "heldout_scoring" / "score_names_v2.py")
+    source = HERE / ("score_names_mc.py" if game == "mc" else "score_names_dn_v2.py")
+    cwd = os.getcwd()
+    old_argv = sys.argv
+    old_env = os.environ.get("FHT_RUN_DIR")
+    try:
+        os.chdir(root)
+        sys.argv = [str(live)]
+        os.environ["FHT_RUN_DIR"] = str(run)
+        import pickle
+        env = {"__name__": "sn", "__file__": str(live)}
+        exec(compile(source.read_text(), str(live), "exec"), env)
+        if game == "dn":
+            corr = floors["dn_label_correction"]
+            env["LABEL_CORRECTION_FILES"] = list(env["LABEL_CORRECTION_FILES"]) + [corr]
+            env["LAB"] = env["apply_label_corrections"](env["LAB"], [corr])
+        path = Path(drawn)
+        with open(path if path.is_absolute() else Path(root) / path, "rb") as f:
+            data = pickle.load(f)
+        data = data["drawn"] if isinstance(data, dict) and "drawn" in data else data
+        s = env["score"](data)
+        s = {k: v for k, v in s.items() if k != "rows"}
+        if game == "mc":
+            rows = env["score_corrections"](data)
+            s.update(corrections_n=len(rows), corrections_passed=sum(bool(r["passed"]) for r in rows),
+                     corrections_failed=[r["id"] for r in rows if not r["passed"]])
+        return s
+    finally:
+        os.chdir(cwd)
+        sys.argv = old_argv
+        if old_env is None:
+            os.environ.pop("FHT_RUN_DIR", None)
+        else:
+            os.environ["FHT_RUN_DIR"] = old_env
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--inputs", required=True)
@@ -141,6 +218,15 @@ def main(argv=None):
             result[game] = dict(status="FAIL", problems=[f"QA and film inputs differ or are missing: {mismatched}"])
             continue
 
+        try:
+            floors = cfg["score_floors"]
+            scores = score_inputs(game, g, root, g["drawn"], run, floors)
+            scoring_problems = score_floor_problems(game, scores, floors)
+            with open(run / f"{game}_scores.json", "x") as f:
+                json.dump(scores, f, indent=1, default=str)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            scoring_problems = [f"{game}: scoring failed: {e}"]
+
         pre_delivery_known = []
         qa_out = run / f"{game}_pre_delivery_qa.json"
         film_out = run / f"{game}_rendered_film_gate.json"
@@ -163,6 +249,7 @@ def main(argv=None):
         fg = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
         film = read(film_out) if film_out.is_file() else None
         problems = evaluate_film(game, film, cfg["required"][game])
+        problems.extend(scoring_problems)
         if fg.returncode != 0 and not problems:
             problems.append(f"rendered-film gate exited {fg.returncode}: {fg.stderr[-1000:]}")
         old = read(qa_out) if qa_out.is_file() else None

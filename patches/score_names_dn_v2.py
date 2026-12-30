@@ -146,15 +146,19 @@ def score(drawn, use_corrections=True):
     mixed_named = sum(1 for r in rows if r['kind'] == 'mixed' and r['drawn'] is not None)
     mixed_n = sum(1 for r in rows if r['kind'] == 'mixed')
     return dict(
-        scorer_version='unnamed_is_miss_v1',
+        scorer_version='unnamed_is_miss_v2',
+        metric_definitions=dict(
+            precision='Correct names divided by all drawn names on scorable segments; excludes unnamed segments.',
+            coverage='Correct names divided by drawn scorable names plus unnamed segments where a name was expected.',
+            legacy_coverage='Previous coverage: correct names divided by all readable Tam segments.'),
         misses=[dict(id=r['id'], track=r['track_id'], start=r['start'], truth=r['truth'], drawn=None) for r in misses],
         misses_n=len(misses),
-        named_only_precision=round(100*len(correct)/len(named_scorable), 1) if named_scorable else None,
-        named_only_precision_den=len(named_scorable),
-        precision=round(100*len(correct)/scorable_n, 1) if scorable_n else None,
-        precision_num=len(correct), precision_den=scorable_n, precision_ci95=wilson(len(correct), scorable_n),
-        coverage=round(100*len(cov_num)/len(cov_den), 1) if cov_den else None,
-        coverage_num=len(cov_num), coverage_den=len(cov_den), coverage_ci95=wilson(len(cov_num), len(cov_den)),
+        precision=round(100*len(correct)/len(named_scorable), 1) if named_scorable else None,
+        precision_num=len(correct), precision_den=len(named_scorable), precision_ci95=wilson(len(correct), len(named_scorable)),
+        coverage=round(100*len(correct)/scorable_n, 1) if scorable_n else None,
+        coverage_num=len(correct), coverage_den=scorable_n, coverage_ci95=wilson(len(correct), scorable_n),
+        legacy_coverage=round(100*len(cov_num)/len(cov_den), 1) if cov_den else None,
+        legacy_coverage_num=len(cov_num), legacy_coverage_den=len(cov_den),
         mixed_named=mixed_named, mixed_n=mixed_n,
         wrong=[dict(id=r['id'], track=r['track_id'], start=r['start'], truth=r['truth'], drawn=r['drawn'], kind=r['kind']) for r in rows if r['verdict']=='wrong'],
         rows=rows,
@@ -166,7 +170,7 @@ def scorecard_rows(run, date, s):
     basis = 'ground_truth; label corrections: ' + (', '.join(files) if files else 'none')
     feature = 'Rescore of existing drawn output; not promoted'
     rows = []
-    for metric, prefix in (('name_precision_eval_v6_0', 'precision'), ('name_coverage_eval_v6_0', 'coverage')):
+    for metric, prefix in (('name_precision_eval_v6_0', 'precision'), ('name_coverage_unnamed_is_miss', 'coverage')):
         rows.append(dict(run=run, date=date, feature=feature, metric=metric,
                          value_pct='' if s[prefix] is None else s[prefix],
                          numerator=s[prefix + '_num'], denominator=s[prefix + '_den'], basis=basis))

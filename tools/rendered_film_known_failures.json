@@ -29,30 +29,6 @@
     {
       "game": "mc",
       "check": "mc_corrections",
-      "id": "ed_sadie_13_early",
-      "tracking": "tracked on #23/#8; removal needs Ed's yes"
-    },
-    {
-      "game": "mc",
-      "check": "mc_corrections",
-      "id": "ed_61_13",
-      "tracking": "tracked on #23/#8; removal needs Ed's yes"
-    },
-    {
-      "game": "mc",
-      "check": "mc_corrections",
-      "id": "ed_68_lauren",
-      "tracking": "tracked on #23/#8; removal needs Ed's yes"
-    },
-    {
-      "game": "mc",
-      "check": "mc_corrections",
-      "id": "ed_71_named",
-      "tracking": "tracked on #23/#8; removal needs Ed's yes"
-    },
-    {
-      "game": "mc",
-      "check": "mc_corrections",
       "id": "ed_1215_5095",
       "tracking": "tracked on #23/#8; removal needs Ed's yes"
     },
@@ -69,5 +45,54 @@
       "tracking": "tracked on #23/#8; removal needs Ed's yes"
     }
   ],
-  "approved_changes": []
+  "approved_changes": [
+    {
+      "before": {
+        "game": "mc",
+        "check": "mc_corrections",
+        "id": "ed_sadie_13_early",
+        "tracking": "tracked on #23/#8; removal needs Ed's yes"
+      },
+      "after": null,
+      "approved_by": "Ed Cortis",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "Ed approved directly at 10:58 PM PT on 29 Dec 2026 removing ed_sadie_13_early, which now passes. Ed said: \"Yes, drop the 4 passing cases.\""
+    },
+    {
+      "before": {
+        "game": "mc",
+        "check": "mc_corrections",
+        "id": "ed_61_13",
+        "tracking": "tracked on #23/#8; removal needs Ed's yes"
+      },
+      "after": null,
+      "approved_by": "Ed Cortis",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "Ed approved directly at 10:58 PM PT on 29 Dec 2026 removing ed_61_13, which now passes. Ed said: \"Yes, drop the 4 passing cases.\""
+    },
+    {
+      "before": {
+        "game": "mc",
+        "check": "mc_corrections",
+        "id": "ed_68_lauren",
+        "tracking": "tracked on #23/#8; removal needs Ed's yes"
+      },
+      "after": null,
+      "approved_by": "Ed Cortis",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "Ed approved directly at 10:58 PM PT on 29 Dec 2026 removing ed_68_lauren, which now passes. Ed said: \"Yes, drop the 4 passing cases.\""
+    },
+    {
+      "before": {
+        "game": "mc",
+        "check": "mc_corrections",
+        "id": "ed_71_named",
+        "tracking": "tracked on #23/#8; removal needs Ed's yes"
+      },
+      "after": null,
+      "approved_by": "Ed Cortis",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "Ed approved directly at 10:58 PM PT on 29 Dec 2026 removing ed_71_named, which now passes. Ed said: \"Yes, drop the 4 passing cases.\""
+    }
+  ]
 }

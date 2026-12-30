@@ -12,7 +12,7 @@ import promotion_qa_gate as pq
 class KnownFailures(unittest.TestCase):
     def test_exact_list(self):
         mc = fg.known_failures("mc")
-        self.assertEqual([e["id"] for e in mc], ['ed_sadie_13_early', 'ed_61_13', 'ed_68_lauren', 'ed_71_named', 'ed_1215_5095', 'ed_double21_1143_clash', 'ed_1143_later_13'])
+        self.assertEqual([e["id"] for e in mc], ['ed_1215_5095', 'ed_double21_1143_clash', 'ed_1143_later_13'])
         self.assertTrue(all(e["tracking"] == "tracked on #23/#8; removal needs Ed's yes" for e in mc))
         self.assertEqual(fg.known_failures("dn"), [])
         dn = fg.known_failures("dn", check="umpire_identity_count")
@@ -59,7 +59,7 @@ class KnownFailures(unittest.TestCase):
             p = os.path.join(tmp, "k.json")
             with open(p, "w") as f:
                 json.dump(d, f)
-            self.assertEqual(len(fg.known_failures("mc", p)), 6)
+            self.assertEqual(len(fg.known_failures("mc", p)), 2)
 
     def test_promotion_requires_film_and_previous_cases(self):
         self.assertTrue(pq.evaluate_film("dn", None, {}))
@@ -74,8 +74,10 @@ class KnownFailures(unittest.TestCase):
             film = dict(gate="rendered_film_gate", game="mc", status="PASS", blocking_failures=[],
                         mc_corrections=dict(rows=[dict(id=cid, scoring_passed=False, unnamed_miss=unnamed)]))
             return pq.evaluate_film("mc", film, {"corrections": [cid]})
-        self.assertFalse(check("ed_61_13", True))
-        self.assertTrue(check("ed_61_13", False))
+        self.assertFalse(check("ed_1215_5095", True))
+        self.assertTrue(check("ed_1215_5095", False))
+        for removed in ("ed_sadie_13_early", "ed_61_13", "ed_68_lauren", "ed_71_named"):
+            self.assertTrue(check(removed, True))
         self.assertTrue(check("ed_1168_14", True))
 
     def test_precision_and_coverage_floors_are_separate(self):
@@ -83,7 +85,7 @@ class KnownFailures(unittest.TestCase):
                       mc=dict(precision=dict(minimum_pct=90), coverage=dict(numerator=73, denominator=127)),
                       mc_corrections=dict(total=18, minimum_passed=13))
         good = dict(scorer_version="v", precision_num=73, precision_den=78, coverage_num=73, coverage_den=127,
-                    corrections_n=18, corrections_passed=13, corrections_failed=["ed_61_13"])
+                    corrections_n=18, corrections_passed=13, corrections_failed=["ed_1215_5095"])
         self.assertFalse(pq.score_floor_problems("mc", good, floors))
         self.assertTrue(pq.score_floor_problems("mc", dict(good, precision_num=60, precision_den=78), floors))
         self.assertTrue(pq.score_floor_problems("mc", dict(good, coverage_num=72), floors))

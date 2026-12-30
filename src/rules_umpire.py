@@ -142,8 +142,6 @@ def main(argv=None):
         dup_rep = dbs.suppress(T3, D3, shared=shared_tracks)
         # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
         names_rep = dnt.apply(T3, D3, dnt.roster_names(root))
-        import named_low_confidence as nlc
-        low_rep = nlc.keep_named(T3, D3)
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
@@ -161,7 +159,6 @@ def main(argv=None):
         wg.dump_json(rrp_rep, os.path.join(udir, 'rescue_role_prior.json'), indent=1)
         wg.dump_json(dup_rep, os.path.join(udir, 'duplicate_box_suppress.json'), indent=1)
         wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)
-        wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)
         if seed is not None:
             wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
         if ball_path:
@@ -174,6 +171,12 @@ def main(argv=None):
                 fixed, name = brt.fix_round_trips(ball, T3, rrp_extra['H'], z['valid_mask']), 'ball_round_trip.json'
             with wg.guarded_open(os.path.join(udir, name), 'w') as f:
                 f.write(json.dumps(fixed))
+        # Restore named boxes after the ball stage so ball output stays based on the original tracks.
+        import named_low_confidence as nlc
+        low_rep = nlc.keep_named(T3, D3)
+        with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
+            f.write(json.dumps(T3))
+        wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)
     finally:
         if ball_pool is not None:
             ball_pool.shutdown(wait=False)

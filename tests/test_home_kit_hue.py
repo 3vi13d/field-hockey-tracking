@@ -47,8 +47,11 @@ class HomeKitHueTest(unittest.TestCase):
 
     def test_learned_axis_follows_the_game_kits(self):
         flipped = hk.learn_shirt_chroma(rows_for((3, 5), (10, -7)))
-        self.assertTrue(hk.should_restore("B", "B", (3, 6), (3, 5), (4, 2), flipped))
+        self.assertTrue(hk.should_restore("B", "B", (2, 8), (3, 5), (4, 2), flipped))
         self.assertFalse(hk.should_restore("B", "B", (5, -13), (4, -3), (6, -8), flipped))
+
+    def test_weak_home_lean_stays_b(self):
+        self.assertFalse(hk.should_restore("B", "B", (5, -20), (4, -3), (6, -8), self.model, lower_share=0.10))
 
 
 if __name__ == "__main__":

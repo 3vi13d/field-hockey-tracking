@@ -17,6 +17,9 @@ MIN_CONF = 0.30
 MIN_SAMPLES = 5
 STEP = 5
 HOME_MARGIN = 0.15
+MIN_LOWER_SCORE = 0.90
+MIN_LOWER_SHARE = 0.45
+LOWER_SHARE_SCORE = 1.20
 PINK_A_MIN = 8.0
 WHITE_CHROMA_MAX = 12.0
 
@@ -62,8 +65,13 @@ def white_shirt_pink_socks(shirt_chroma, sock_ab):
     return chroma <= WHITE_CHROMA_MAX and float(sock_ab[0]) >= PINK_A_MIN
 
 
-def should_restore(team, role, lower_shirt_ab, upper_shirt_ab, sock_ab, model, named=False):
-    """Whether one team B track should become team A."""
+def should_restore(team, role, lower_shirt_ab, upper_shirt_ab, sock_ab, model, named=False, lower_share=None):
+    """Whether one team B track should become team A.
+
+    The lower shirt must sit clearly toward the learned home chroma, and that
+    has to hold on enough sampled frames. A weak lean toward home is not enough:
+    white opposition shirts and staff jackets can lean slightly that way.
+    """
     if team != "B" or named or model is None:
         return False
     if role in ("umpire", "gk", "other", "staff"):
@@ -73,7 +81,11 @@ def should_restore(team, role, lower_shirt_ab, upper_shirt_ab, sock_ab, model, n
     if white_shirt_pink_socks(upper_shirt_ab, sock_ab):
         return False
     score = home_score(lower_shirt_ab, model)
-    return score >= 0.5 + HOME_MARGIN
+    if score < MIN_LOWER_SCORE:
+        return False
+    if lower_share is not None and lower_share < MIN_LOWER_SHARE:
+        return False
+    return True
 
 
 def _band_ab(img, bb, lo, hi):
@@ -162,7 +174,11 @@ def restore_home_kit(T, video, bands_path):
         low = _median(samples[tid]["low"])
         up = _median(samples[tid]["up"])
         sock = _median(samples[tid]["sock"])
-        if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False)):
+        lows = samples[tid]["low"]
+        share = None
+        if lows:
+            share = float(np.mean([home_score(v, model) >= LOWER_SHARE_SCORE for v in lows]))
+        if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False), lower_share=share):
             restore_ids.add(tid)
     if not restore_ids:
         return []

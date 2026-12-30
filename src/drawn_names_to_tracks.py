@@ -60,10 +60,25 @@ def apply(T, D, roster):
     """Put drawn names missing from the tracks onto their boxes. Returns a report."""
     drawn = D["drawn"] if isinstance(D, dict) and "drawn" in D else D
     rep = dict(added=0, already_same=0, conflicts=[], no_roster_name=[], by_number={})
+    # Index only named entries, so frames with no drawn names are skipped.
+    by_frame = {}
+    for (fi, tid), v in drawn.items():
+        if v is not None:
+            num = label_of(v)
+            if num is not None:
+                names = by_frame.get(fi)
+                if names is None:
+                    by_frame[fi] = {tid: num}
+                else:
+                    names[tid] = num
     for f in T["frames"]:
         fi = f["win_frame"]
+        names = by_frame.get(fi)
+        if names is None:
+            continue
+        get = names.get
         for t in f["tracks"]:
-            num = label_of(drawn.get((fi, t["track_id"])))
+            num = get(t["track_id"])
             if num is None:
                 continue
             shown = _shown_number(t)

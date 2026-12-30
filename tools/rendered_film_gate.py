@@ -144,6 +144,36 @@ def film_shows_name(film, t, number, names, sx, sy):
     return bool(w >= (wn + wb) / 2.0), w
 
 
+KNOWN_FAILURES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rendered_film_known_failures.json")
+# Adding an exception requires an explicit change here and a new approval; clearing entries needs no code change.
+ALLOWED_KNOWN_FAILURES = frozenset({
+    ("mc", "mc_corrections", "ed_5245_1215", "tracked on #5 label overlap"),
+    ("mc", "mc_corrections", "ed_67_f2338_correct", "tracked on #5 label overlap"),
+})
+
+
+def known_failures(game, path=KNOWN_FAILURES_FILE):
+    """Exact correction ids allowed to fail on this game. Any malformed or unknown entry fails the gate closed."""
+    with open(path) as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or set(data) != {"note", "clearing_requirement", "known_failures"}:
+        raise ValueError("invalid known-failures file")
+    if not isinstance(data["known_failures"], list):
+        raise ValueError("known_failures must be a list")
+    out = []
+    for e in data["known_failures"]:
+        if not isinstance(e, dict) or set(e) != {"game", "check", "id", "tracking"}:
+            raise ValueError(f"invalid known-failure entry: {e}")
+        key = (e["game"], e["check"], e["id"], e["tracking"])
+        if key not in ALLOWED_KNOWN_FAILURES:
+            raise ValueError(f"known-failure entry is not approved: {e}")
+        if e["game"] == game:
+            if e["id"] in [x["id"] for x in out]:
+                raise ValueError(f"duplicate known-failure entry: {e}")
+            out.append(e)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", required=True, choices=["dn", "mc"])
@@ -301,22 +331,50 @@ def main():
                            visible_frames=len(shown), frames_named_on_film=len(good),
                            status="pass" if shown and len(good) == len(shown) else "fail", detail=per))
 
-    overall = data_check["status"] == "PASS" and not lost and not pixel_fail and not (corr and corr["film_failed"])
+    allowed = {e["id"]: e for e in known_failures(a.game)}
+    known = []
+    blocking = []
+    if data_check["status"] != "PASS":
+        blocking.append(dict(check="film_data", id="film_data"))
+    for cid in lost:
+        blocking.append(dict(check="rendered_names", id=cid))
+    for cid in dict.fromkeys(p["case"] for p in pixel_fail):
+        blocking.append(dict(check="pixels", id=cid))
+    if a.game == "mc" and corr is None:
+        blocking.append(dict(check="mc_corrections", id="mc_corrections_not_run"))
+    if corr:
+        for row in corr["rows"]:
+            failed_scoring = not row["scoring_passed"]
+            failed_film = row.get("film_named") is False
+            if not failed_film and not failed_scoring:
+                continue
+            item = dict(check="mc_corrections", id=row["id"], film_failed=failed_film, scoring_failed=failed_scoring)
+            if row["id"] in allowed and not failed_scoring:
+                known.append(dict(item, tracking=allowed[row["id"]]["tracking"]))
+            else:
+                blocking.append(item)
+
+    overall = not blocking
     if a.extra_gates and any(e["status"] != "pass" for e in extras):
         overall = False
     out = dict(gate="rendered_film_gate", game=a.game, video=a.video, tracks=a.tracks, drawn=a.drawn, cases=a.cases,
                status="PASS" if overall else "FAIL", film_data=data_check,
                previously_fixed=sum(c["previously_fixed"] for c in case_rows),
                lost_on_film_data=lost, case_results=case_rows, pixels=pixel_rows,
-               pixel_failures=[p["case"] for p in pixel_fail], mc_corrections=corr, extra=extras)
+               pixel_failures=[p["case"] for p in pixel_fail], mc_corrections=corr, extra=extras,
+               known_failures=known, blocking_failures=blocking, known_failures_file=KNOWN_FAILURES_FILE)
     with open(a.out, "w") as f:
         json.dump(out, f, indent=1, default=str)
-    print(json.dumps(dict(status=out["status"], film_data=data_check["status"], mismatched_boxes=len(mism),
+    print_result = dict(status=out["status"], film_data=data_check["status"], mismatched_boxes=len(mism),
                           previously_fixed=out["previously_fixed"], lost_on_film_data=lost,
                           pixel_failures=out["pixel_failures"],
                           mc_corrections_film_failed=None if corr is None else corr["film_failed"],
-                          extra={e["label"]: [e["status"], e["frames_named_on_film"], e["visible_frames"]] for e in extras})))
+                          known_failures=[k["id"] for k in known], blocking_failures=blocking,
+                          extra={e["label"]: [e["status"], e["frames_named_on_film"], e["visible_frames"]] for e in extras})
+    print(json.dumps(print_result))
+    ok = out["status"] == "PASS"
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

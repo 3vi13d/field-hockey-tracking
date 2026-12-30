@@ -1,0 +1,8 @@
+{
+  "note": "Explicit known failures of the rendered-film gate, approved by Ed Cortis at 7:49 PM PT 29 Dec 2026. Only these exact game and correction ids may fail without blocking promotion. Any other failing case blocks promotion. This list is not a threshold and cannot be changed by a threshold, ratio or command-line option.",
+  "clearing_requirement": "The #5 fix (missing letters and overlapping labels) must clear both entries. Remove both entries from this file when #5 is promoted.",
+  "known_failures": [
+    {"game": "mc", "check": "mc_corrections", "id": "ed_5245_1215", "tracking": "tracked on #5 label overlap"},
+    {"game": "mc", "check": "mc_corrections", "id": "ed_67_f2338_correct", "tracking": "tracked on #5 label overlap"}
+  ]
+}

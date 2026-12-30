@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Required QA step for every promotion. Checks both games' pre-delivery QA and both rendered films.
+
+A missing film, input or result fails. There is no option to skip the rendered-film check.
+Cases that passed on the previously promoted films remain required, even if a candidate also
+loses them in its drawn-names data.
+
+python promotion_qa_gate.py --inputs inputs.json --run-dir NEW_RUN_DIR
+
+inputs.json: {"dn": {...}, "mc": {...}}, each with
+  qa_args: argument list for pre_delivery_qa_gate_v8.py (without --out, --run-dir)
+  video, tracks, drawn, cases, roster_root
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def read(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def evaluate_film(game, film, required):
+    problems = []
+    if not isinstance(film, dict) or film.get("gate") != "rendered_film_gate" or film.get("game") != game:
+        return ["rendered-film result missing or for another game"]
+    if film.get("status") != "PASS":
+        problems.append(f"rendered-film gate failed: {film.get('blocking_failures')}")
+    if film.get("blocking_failures"):
+        problems.append(f"blocking rendered-film failures: {film['blocking_failures']}")
+    if "blocking_failures" not in film:
+        problems.append("rendered-film result has no blocking_failures field")
+    rows = {c["id"]: c for c in film.get("case_results", [])}
+    for cid in required.get("cases", []):
+        c = rows.get(cid)
+        if c is None or c.get("drawn") != "pass" or c.get("rendered_names") != "pass":
+            problems.append(f"previously fixed case no longer passes: {cid}")
+    if game == "mc":
+        corr = film.get("mc_corrections")
+        if not corr:
+            problems.append("Ed's MC corrections were not checked")
+        else:
+            got = {r["id"]: r for r in corr.get("rows", [])}
+            for cid in required.get("corrections", []):
+                if cid not in got or not got[cid].get("scoring_passed"):
+                    problems.append(f"MC correction missing or failed: {cid}")
+    return problems
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--inputs", required=True)
+    ap.add_argument("--run-dir", required=True)
+    a = ap.parse_args(argv)
+    cfg = read(HERE / "promotion_qa_config.json")
+    inputs = read(a.inputs)
+    run = Path(a.run_dir).resolve()
+    if not run.is_dir():
+        ap.error("--run-dir must be an existing new run folder created with safe_output")
+    report = run / "promotion_qa_gate.json"
+    if report.exists():
+        ap.error(f"refusing to overwrite {report}")
+    qa = Path(cfg["qa_gate"])
+    film_gate = HERE / "rendered_film_gate.py"
+    result = {}
+    for game in ("dn", "mc"):
+        g = inputs.get(game)
+        need = ("qa_args", "video", "tracks", "drawn", "cases", "roster_root")
+        if not isinstance(g, dict) or any(not g.get(k) for k in need):
+            result[game] = dict(status="FAIL", problems=["missing inputs or rendered film"])
+            continue
+        qa_args = [str(x) for x in g["qa_args"]]
+        if any(x.split("=")[0] in ("--out", "--run-dir") for x in qa_args):
+            result[game] = dict(status="FAIL", problems=["qa_args must not set --out or --run-dir"])
+            continue
+        root = str(Path(g["roster_root"]).resolve())
+
+        def absolute(p):
+            p = Path(p)
+            return str(p if p.is_absolute() else (Path(root) / p))
+
+        def qa_value(*flags):
+            for i, x in enumerate(qa_args):
+                if x in flags and i + 1 < len(qa_args):
+                    return qa_args[i + 1]
+                for fl in flags:
+                    if x.startswith(fl + "="):
+                        return x.split("=", 1)[1]
+            return None
+
+        mismatched = []
+        for key, flag in (("video", "--video"), ("tracks", "--tracks"), ("drawn", "--drawn")):
+            v = qa_value(flag)
+            if v is None or os.path.realpath(absolute(v)) != os.path.realpath(absolute(g[key])):
+                mismatched.append(key)
+        if mismatched:
+            result[game] = dict(status="FAIL", problems=[f"QA and film inputs differ or are missing: {mismatched}"])
+            continue
+
+        qa_out = run / f"{game}_pre_delivery_qa.json"
+        film_out = run / f"{game}_rendered_film_gate.json"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        q = subprocess.run([sys.executable, "-B", str(qa), *qa_args, "--out", str(qa_out), "--run-dir", str(run)],
+                           cwd=root, env=env, capture_output=True, text=True)
+        cmd = [sys.executable, "-B", str(film_gate), "--game", game,
+               "--video", absolute(g["video"]), "--tracks", absolute(g["tracks"]), "--drawn", absolute(g["drawn"]),
+               "--cases", absolute(g["cases"]), "--eval-dir", str(qa.parent), "--roster-root", root,
+               "--out", str(film_out), "--run-dir", str(run)]
+        if game == "mc":
+            cmd += ["--mc-root", root]
+        fg = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
+        film = read(film_out) if film_out.is_file() else None
+        problems = evaluate_film(game, film, cfg["required"][game])
+        if fg.returncode != 0 and not problems:
+            problems.append(f"rendered-film gate exited {fg.returncode}: {fg.stderr[-1000:]}")
+        old = read(qa_out) if qa_out.is_file() else None
+        if old is None:
+            problems.append(f"pre-delivery QA produced no result: {q.stderr[-1000:]}")
+        else:
+            # Some pre-existing QA failures remain open on the promoted base. New failures block promotion.
+            new_fail = sorted(k for k, v in old.get("checks", {}).items()
+                              if v.get("status") not in ("PASS", "NOT_APPLICABLE")
+                              and k not in cfg["preexisting_qa_failures"][game])
+            if new_fail:
+                problems.append(f"new pre-delivery QA failures: {new_fail}")
+        result[game] = dict(status="FAIL" if problems else "PASS", problems=problems,
+                            pre_delivery_qa=str(qa_out), pre_delivery_status=None if old is None else old.get("overall"),
+                            rendered_film_gate=str(film_out),
+                            known_failures=[] if film is None else film.get("known_failures", []))
+    status = "PASS" if all(result[g]["status"] == "PASS" for g in ("dn", "mc")) else "FAIL"
+    with open(report, "x") as f:
+        json.dump(dict(status=status, games=result), f, indent=1)
+    print(json.dumps(dict(status=status, games={g: dict(status=r["status"], problems=r["problems"],
+                                                          known_failures=r.get("known_failures", [])) for g, r in result.items()})))
+    return 0 if status == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

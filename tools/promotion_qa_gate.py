@@ -53,6 +53,31 @@ def evaluate_film(game, film, required):
     return problems
 
 
+def evaluate_pre_delivery(game, checks, preexisting):
+    """New pre-delivery failures block promotion, except exactly listed DN umpire frames."""
+    sys.path.insert(0, str(HERE))
+    import rendered_film_gate as fg
+    known, blocking = [], []
+    try:
+        allowed = {int(e["id"].split(":", 1)[1]): e for e in fg.known_failures(game, check="umpire_identity_count")}
+    except (OSError, ValueError, TypeError, IndexError) as e:
+        return [], sorted(checks), [f"known-failures list invalid: {e}"]
+    finally:
+        sys.path.remove(str(HERE))
+    for k, v in sorted(checks.items()):
+        if v.get("status") in ("PASS", "NOT_APPLICABLE") or k in preexisting:
+            continue
+        if game == "dn" and k == "umpire_identity_count" and v.get("status") == "FAIL":
+            frames = v.get("duplicate_label_frame_ids")
+            if (isinstance(frames, list) and frames and len(frames) == v.get("duplicate_label_frames")
+                    and not v.get("label_switches") and all(type(f) is int and f in allowed for f in frames)):
+                known.extend(dict(check=k, id=f"frame:{f}", tracking=allowed[f]["tracking"]) for f in frames)
+                continue
+        blocking.append(k)
+    extra = [] if "umpire_labels" in checks else ["pre-delivery QA did not run the umpire_labels check"]
+    return known, blocking, extra
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--inputs", required=True)
@@ -103,6 +128,7 @@ def main(argv=None):
             result[game] = dict(status="FAIL", problems=[f"QA and film inputs differ or are missing: {mismatched}"])
             continue
 
+        pre_delivery_known = []
         qa_out = run / f"{game}_pre_delivery_qa.json"
         film_out = run / f"{game}_rendered_film_gate.json"
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -124,15 +150,15 @@ def main(argv=None):
             problems.append(f"pre-delivery QA produced no result: {q.stderr[-1000:]}")
         else:
             # Some pre-existing QA failures remain open on the promoted base. New failures block promotion.
-            new_fail = sorted(k for k, v in old.get("checks", {}).items()
-                              if v.get("status") not in ("PASS", "NOT_APPLICABLE")
-                              and k not in cfg["preexisting_qa_failures"][game])
+            pre_known, new_fail, extra = evaluate_pre_delivery(game, old.get("checks", {}), cfg["preexisting_qa_failures"][game])
+            problems.extend(extra)
+            pre_delivery_known.extend(pre_known)
             if new_fail:
                 problems.append(f"new pre-delivery QA failures: {new_fail}")
         result[game] = dict(status="FAIL" if problems else "PASS", problems=problems,
                             pre_delivery_qa=str(qa_out), pre_delivery_status=None if old is None else old.get("overall"),
                             rendered_film_gate=str(film_out),
-                            known_failures=[] if film is None else film.get("known_failures", []))
+                            known_failures=pre_delivery_known if film is None else list(film.get("known_failures", [])) + pre_delivery_known)
     status = "PASS" if all(result[g]["status"] == "PASS" for g in ("dn", "mc")) else "FAIL"
     with open(report, "x") as f:
         json.dump(dict(status=status, games=result), f, indent=1)

@@ -40,3 +40,24 @@ class KnownFailures(unittest.TestCase):
         self.assertTrue(pq.evaluate_film("dn", film, {"cases": ["a"]}))
         film["case_results"][0].update(drawn="pass", rendered_names="pass")
         self.assertFalse(pq.evaluate_film("dn", film, {"cases": ["a"]}))
+
+    def test_dn_umpire_duplicates_only_listed_frames(self):
+        def check(frames, **kw):
+            c = dict(status="FAIL", duplicate_label_frames=len(frames), duplicate_label_frame_ids=frames, label_switches=0)
+            c.update(kw)
+            return c
+        ok = dict(status="PASS")
+        known, bad, extra = pq.evaluate_pre_delivery("dn", {"umpire_labels": ok, "umpire_identity_count": check([9287, 9288, 9289, 9290])}, [])
+        self.assertEqual((len(known), bad, extra), (4, [], []))
+        self.assertTrue(all(k["tracking"] == "tracked on #24 duplicate umpire box" for k in known))
+        for game, name, c in (
+            ("dn", "umpire_identity_count", check([9287, 9291])),
+            ("dn", "umpire_identity_count", check([9286])),
+            ("mc", "umpire_identity_count", check([9287])),
+            ("dn", "duplicate_stacked_boxes", check([9287])),
+            ("dn", "umpire_identity_count", dict(status="FAIL", duplicate_label_frames=1)),
+            ("dn", "umpire_identity_count", check([9287], duplicate_label_frames=2)),
+        ):
+            _, bad, _ = pq.evaluate_pre_delivery(game, {"umpire_labels": ok, name: c}, [])
+            self.assertEqual(bad, [name], (game, name, c))
+        self.assertTrue(pq.evaluate_pre_delivery("dn", {}, [])[2])

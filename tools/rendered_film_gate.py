@@ -149,10 +149,14 @@ KNOWN_FAILURES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 ALLOWED_KNOWN_FAILURES = frozenset({
     ("mc", "mc_corrections", "ed_5245_1215", "tracked on #5 label overlap"),
     ("mc", "mc_corrections", "ed_67_f2338_correct", "tracked on #5 label overlap"),
+    ("dn", "umpire_identity_count", "frame:9287", "tracked on #24 duplicate umpire box"),
+    ("dn", "umpire_identity_count", "frame:9288", "tracked on #24 duplicate umpire box"),
+    ("dn", "umpire_identity_count", "frame:9289", "tracked on #24 duplicate umpire box"),
+    ("dn", "umpire_identity_count", "frame:9290", "tracked on #24 duplicate umpire box"),
 })
 
 
-def known_failures(game, path=KNOWN_FAILURES_FILE):
+def known_failures(game, path=KNOWN_FAILURES_FILE, check="mc_corrections"):
     """Exact correction ids allowed to fail on this game. Any malformed or unknown entry fails the gate closed."""
     with open(path) as f:
         data = json.load(f)
@@ -167,7 +171,7 @@ def known_failures(game, path=KNOWN_FAILURES_FILE):
         key = (e["game"], e["check"], e["id"], e["tracking"])
         if key not in ALLOWED_KNOWN_FAILURES:
             raise ValueError(f"known-failure entry is not approved: {e}")
-        if e["game"] == game:
+        if e["game"] == game and e["check"] == check:
             if e["id"] in [x["id"] for x in out]:
                 raise ValueError(f"duplicate known-failure entry: {e}")
             out.append(e)

@@ -87,7 +87,8 @@ with heavy("issue9-crops"):
    assert ok, clip
    im=cv2.resize(im[y0:y0+h,x0:x0+w],(800,720),interpolation=cv2.INTER_CUBIC)
    bar=np.full((64,800,3),255,np.uint8)
-   title=f'{"Before" if tag=="aa3597c" else "After"} {tag} | DN frame {fi} | track {tid}'
+   shown = tag if tag=="aa3597c" else subprocess.check_output(["git","-C",str(WT),"rev-parse","--short=7","HEAD"],text=True).strip()
+   title=f'{"Before" if tag=="aa3597c" else "After"} {shown} | DN frame {fi} | track {tid}'
    cv2.putText(bar,title,(10,25),cv2.FONT_HERSHEY_SIMPLEX,.65,(0,0,0),1,cv2.LINE_AA)
    cv2.putText(bar,stage,(10,51),cv2.FONT_HERSHEY_SIMPLEX,.6,(0,0,0),1,cv2.LINE_AA)
    panels.append(np.vstack([bar,im]))

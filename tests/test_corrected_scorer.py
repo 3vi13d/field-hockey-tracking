@@ -49,3 +49,25 @@ class CorrectedScorer(unittest.TestCase):
                 self.assertEqual((s["coverage_num"], s["coverage_den"]), (1, 2))
                 s = env["score"]({"a": "4", "b": "5"})
                 self.assertEqual((s["precision_num"], s["precision_den"], s["coverage_num"], s["coverage_den"]), (1, 2, 1, 2))
+
+    def test_identity_correction_ed_5245_josie(self):
+        import json, tempfile
+        path = os.path.join(ROOT, "patches", "score_names_mc.py")
+        with open(path) as f:
+            tree = ast.parse(f.read())
+        keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
+                {"apply_identity_corrections", "score_corrections", "drawn_label", "unnamed_label"}]
+        gt = {"identity": [dict(id="ed_5245_1215", source="ed_correction", track_id=1215,
+                                frames=[5245], truth_number="4", drawn_label_noted="21")]}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+            json.dump({"corrections": {"ed_5245_1215": {"truth_number": "13", "truth_name": "Josie Stout", "case_type": "correct_name"}}}, tf)
+            cp = tf.name
+        try:
+            env = dict(json=json, Counter=Counter)
+            exec(compile(ast.Module(body=keep, type_ignores=[]), path, "exec"), env)
+            env["GT"] = env["apply_identity_corrections"](gt, [cp])
+            self.assertTrue(env["score_corrections"]({(5245, 1215): ("13", "ok")})[0]["passed"])
+            self.assertFalse(env["score_corrections"]({(5245, 1215): ("4", "ok")})[0]["passed"])
+            self.assertFalse(env["score_corrections"]({(5245, 1215): None})[0]["passed"])
+        finally:
+            os.unlink(cp)

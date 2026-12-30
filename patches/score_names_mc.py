@@ -2,13 +2,36 @@ import sys as _wg_sys, os as _wg_os
 _wg_sys.path.insert(0, _wg_os.path.abspath(_wg_os.path.join(_wg_os.path.dirname(_wg_os.path.abspath(globals().get('__file__') or 'v6_5/score_names.py')), '..')))
 import safe_output as wg
 wg.begin_run(_wg_os.path.abspath(_wg_os.path.join(_wg_os.path.dirname(_wg_os.path.abspath(globals().get('__file__') or 'v6_5/score_names.py')), '..')), 'score_names')
-import json, pickle, math
+import json, os, pickle, math
 from collections import Counter, defaultdict
 
 LAB = json.load(open('ground_truth/eval_v6_0_segment_labels.json'))['labels']
 SEGS = json.load(open('ground_truth/eval_v6_0_segments.json'))['segments']
 IDX = {f['win_frame']: {t['track_id']: t for t in f['tracks']} for f in json.load(open('v5/tracks_cleaned_v5.json'))['frames']}
-GT = json.load(open('ground_truth/identity_gt.json'))
+ORIGINAL_GT = json.load(open('ground_truth/identity_gt.json'))
+IDENTITY_CORRECTION_FILES = [p for p in [
+    '/Users/edcortis/fieldhockey/AI/tam_vs_mc_q1_analysis/ed_5245_josie_correction_20261229_215157/identity_gt_corrections_ed_5245_josie_20261229.json',
+] if os.path.isfile(p)]
+
+def apply_identity_corrections(gt, paths):
+    out = dict(gt)
+    items = [dict(x) for x in gt.get('identity', [])]
+    by_id = {x.get('id'): i for i, x in enumerate(items)}
+    for path in paths:
+        with open(path) as f:
+            corrections = json.load(f).get('corrections', {})
+        for cid, c in corrections.items():
+            if cid not in by_id or c.get('truth_number') in (None, ''):
+                raise ValueError(f'unknown identity case or missing truth_number: {cid} in {path}')
+            entry = dict(items[by_id[cid]])
+            for k in ('truth_number', 'truth_name', 'case_type', 'note'):
+                if k in c:
+                    entry[k] = c[k]
+            items[by_id[cid]] = entry
+    out['identity'] = items
+    return out
+
+GT = apply_identity_corrections(ORIGINAL_GT, IDENTITY_CORRECTION_FILES)
 
 def wilson(k, n, z=1.96):
     if n == 0:

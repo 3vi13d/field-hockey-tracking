@@ -116,6 +116,7 @@
    "total": 18,
    "minimum_passed": 13
   },
-  "dn_label_correction": "/Users/edcortis/fieldhockey/AI/tam_vs_delnorte_q2_analysis/seg_042_045_ella_split_labels_20261229_215140/eval_v6_0_segment_label_corrections_seg_042_045_ella_20261229.json"
+  "dn_label_correction": "/Users/edcortis/fieldhockey/AI/tam_vs_delnorte_q2_analysis/seg_042_045_ella_split_labels_20261229_215140/eval_v6_0_segment_label_corrections_seg_042_045_ella_20261229.json",
+  "mc_identity_gt_correction": "/Users/edcortis/fieldhockey/AI/tam_vs_mc_q1_analysis/ed_5245_josie_correction_20261229_215157/identity_gt_corrections_ed_5245_josie_20261229.json"
  }
 }

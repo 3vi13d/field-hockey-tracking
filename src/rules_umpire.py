@@ -111,7 +111,7 @@ def main(argv=None):
         with ThreadPoolExecutor(2) as loader:
             # Read the conservation inputs while the tracks load.
             loading = loader.submit(nc.load_chain, root, ra.drawn, ra.homography)
-            extra_loading = loader.submit(rrp.load_extra, root, ra.drawn, ra.homography)
+            extra_loading = loader.submit(rrp.load_extra, root, ra.drawn, ra.homography, shared_homography=ball_pool is not None)
             T = json.load(open(ra.tracks))
             D = pickle.load(open(ra.drawn, 'rb'))
             D_base = D
@@ -129,6 +129,12 @@ def main(argv=None):
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
+        if ball_pool is not None:
+            # The ball loader already opened this game's homography.
+            z_shared = ball_loading.result()[2]
+            if 'H_img_to_pitch_yd' in z_shared.files:
+                shared_H = np.array(z_shared['H_img_to_pitch_yd'], copy=True)
+                rrp_extra['H'] = shared_H
         D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra, nc_ctx=nc_ctx)
         import duplicate_box_suppress as dbs
         dup_rep = dbs.suppress(T3, D3)
@@ -158,9 +164,9 @@ def main(argv=None):
             ball, low, z = ball_loading.result()
             if cands_path:
                 import ball_plausibility as bp
-                fixed, name = bp.smooth(ball, low, T3, z['H_img_to_pitch_yd'], z['valid_mask']), 'ball_plausibility.json'
+                fixed, name = bp.smooth(ball, low, T3, rrp_extra['H'], z['valid_mask']), 'ball_plausibility.json'
             else:
-                fixed, name = brt.fix_round_trips(ball, T3, z['H_img_to_pitch_yd'], z['valid_mask']), 'ball_round_trip.json'
+                fixed, name = brt.fix_round_trips(ball, T3, rrp_extra['H'], z['valid_mask']), 'ball_round_trip.json'
             with wg.guarded_open(os.path.join(udir, name), 'w') as f:
                 f.write(json.dumps(fixed))
     finally:

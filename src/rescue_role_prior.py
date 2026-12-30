@@ -95,11 +95,11 @@ def load_homography(homography_path):
     return None
 
 
-def load_extra(root, drawn_path, homography_path):
+def load_extra(root, drawn_path, homography_path, shared_homography=False):
     """Load extra inputs (raw reads + homography + GK exclusions) for background preloading."""
     return {
         "raw_reads": load_raw_reads(root, drawn_path),
-        "H": load_homography(homography_path),
+        "H": None if shared_homography else load_homography(homography_path),
         "gk_numbers": load_goalkeeper_numbers(root),
     }
 
@@ -124,8 +124,10 @@ def _img_to_pitch(H, fi, bbox):
 def _split_runs(flist, drawn, tid, crossing_set=None):
     runs = []
     cur = []
+    get = drawn.get
+    cross = crossing_set or ()
     for fi in flist:
-        if drawn.get((fi, tid)) is not None or (crossing_set is not None and fi in crossing_set):
+        if get((fi, tid)) is not None or (cross and fi in cross):
             if cur:
                 runs.append(cur)
                 cur = []
@@ -201,32 +203,46 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
     t_frames = defaultdict(list)
     team_a_by_frame = {}
     read_tids = set(raw_reads.keys())
-    crossing_frames = defaultdict(set)
+    crossing_frames = {}
+    iou = nc.iou
+    get_drawn = D_map.get
     for f in tracks["frames"]:
         fi = f["win_frame"]
-        ta = []
+        ta = [(t["track_id"], t["bbox"]) for t in f["tracks"]
+              if t.get("team") == req_team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF]
+        if not ta:
+            continue
         has_unnamed_read = False
-        for t in f["tracks"]:
-            if t.get("team") == req_team and not t.get("staff") and t.get("conf", 1.0) >= MIN_CONF:
-                tid = t["track_id"]
-                bb = t["bbox"]
-                boxes_by_tid[tid][fi] = bb
-                t_frames[tid].append(fi)
-                ta.append((tid, bb))
-                if not has_unnamed_read and tid in read_tids and D_map.get((fi, tid)) is None:
-                    has_unnamed_read = True
-        if ta:
-            team_a_by_frame[fi] = ta
-            if has_unnamed_read and len(ta) >= 2:
-                n = len(ta)
-                for i in range(n):
-                    t1, b1 = ta[i]
-                    for j in range(i + 1, n):
-                        t2, b2 = ta[j]
-                        if b1[2] > b2[0] and b2[2] > b1[0] and b1[3] > b2[1] and b2[3] > b1[1]:
-                            if nc.iou(b1, b2) >= CROSSING_IOU:
-                                crossing_frames[t1].add(fi)
-                                crossing_frames[t2].add(fi)
+        for tid, bb in ta:
+            fm = boxes_by_tid.get(tid)
+            if fm is None:
+                fm = boxes_by_tid[tid] = {}
+                fl = t_frames[tid] = []
+            else:
+                fl = t_frames[tid]
+            fm[fi] = bb
+            fl.append(fi)
+            if not has_unnamed_read and tid in read_tids and get_drawn((fi, tid)) is None:
+                has_unnamed_read = True
+        team_a_by_frame[fi] = ta
+        if has_unnamed_read and len(ta) >= 2:
+            # Sort a copy by left edge so boxes that cannot overlap are never compared.
+            ordered = sorted(ta, key=lambda x: x[1][0])
+            n = len(ordered)
+            for i in range(n):
+                t1, b1 = ordered[i]
+                right = b1[2]
+                for j in range(i + 1, n):
+                    t2, b2 = ordered[j]
+                    if b2[0] >= right:
+                        break
+                    if b2[2] > b1[0] and b1[3] > b2[1] and b2[3] > b1[1]:
+                        if iou(b1, b2) >= CROSSING_IOU:
+                            for tt in (t1, t2):
+                                cs = crossing_frames.get(tt)
+                                if cs is None:
+                                    crossing_frames[tt] = cs = set()
+                                cs.add(fi)
 
     if nc_ctx and nc_ctx.get('app') is not None and nc_ctx.get('sigs') is not None:
         app, sigs, model = nc_ctx['app'], nc_ctx['sigs'], nc_ctx['model']
@@ -242,7 +258,15 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
     sigs = {k: v for k, v in sigs.items() if k not in gk_numbers}
     role_prior = _learn_role_prior(D_base, boxes_by_tid, H, gk_numbers)
 
+    kit_cache = {}
+
     def is_home_kit(tid, lo, hi):
+        key = (tid, lo, hi)
+        if key not in kit_cache:
+            kit_cache[key] = home_kit_uncached(tid, lo, hi)
+        return kit_cache[key]
+
+    def home_kit_uncached(tid, lo, hi):
         r, _ = kitrows.rows(tid, lo, hi)
         if len(r) < 3:
             return False
@@ -256,12 +280,21 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
     D_out = dict(D_map)
     used_in_frame = defaultdict(set)
     for (fi, _tid), v in D_out.items():
-        nm = nc.label_of(v)
-        if nm is not None:
-            used_in_frame[fi].add(nm)
+        if v is not None:
+            if type(v) is tuple and type(v[0]) is str:
+                nm = v[0]
+            else:
+                nm = nc.label_of(v)
+            used = used_in_frame.get(fi)
+            if used is None:
+                used_in_frame[fi] = {nm}
+            else:
+                used.add(nm)
 
     counts = Counter()
     rescued_runs = []
+
+    changed_tids = set()
 
     def commit(tid, apply_frames, chosen, source_tag):
         if chosen in gk_numbers:
@@ -269,6 +302,7 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
         free_frames = [fi for fi in apply_frames if D_out.get((fi, tid)) is None and chosen not in used_in_frame[fi]]
         if not apply_frames or len(free_frames) < (1.0 - MAX_CLASH_FRAC) * len(apply_frames):
             return 0
+        changed_tids.add(tid)
         for fi in free_frames:
             D_out[(fi, tid)] = (chosen, source_tag)
             used_in_frame[fi].add(chosen)
@@ -276,12 +310,32 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
         rescued_runs.append((tid, apply_frames[0], apply_frames[-1], chosen, source_tag, len(free_frames)))
         return len(free_frames)
 
+    unnamed_runs = {tid: _split_runs(flist, D_out, tid) for tid, flist in t_frames.items()}
+
     # Pass 1: Agreeing-reads rescue on crossing-split unnamed home-kit runs.
     for tid, flist in t_frames.items():
         rs = raw_reads.get(tid)
         if not rs:
             continue
-        runs = _split_runs(flist, D_out, tid, crossing_frames.get(tid))
+        runs = unnamed_runs[tid]
+        cross = crossing_frames.get(tid)
+        if cross:
+            split = []
+            for original in runs:
+                if cross.isdisjoint(original):
+                    split.append(original)
+                    continue
+                cur = []
+                for fi in original:
+                    if fi in cross:
+                        if cur:
+                            split.append(cur)
+                            cur = []
+                    else:
+                        cur.append(fi)
+                if cur:
+                    split.append(cur)
+            runs = split
         for run in runs:
             if len(run) < MIN_RUN_FRAMES:
                 continue
@@ -385,7 +439,7 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
         role_proposals = []
         for tid, flist in t_frames.items():
             rs = raw_reads.get(tid, ())
-            runs = _split_runs(flist, D_out, tid, crossing_set=None)
+            runs = _split_runs(flist, D_out, tid) if tid in changed_tids else unnamed_runs[tid]
             for run in runs:
                 if len(run) < ROLE_MIN_RUN_FRAMES:
                     continue
@@ -410,10 +464,15 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None):
                 px = float(np.median([p[0] for p in pts]))
                 py = float(np.median([p[1] for p in pts]))
                 cands = []
+                run_used = Counter()
+                for fi in run:
+                    used = used_in_frame.get(fi)
+                    if used:
+                        run_used.update(used)
                 for nm, sv in sigs.items():
                     if nm not in role_prior:
                         continue
-                    if sum(1 for fi in run if nm in used_in_frame[fi]) > 0.10 * len(run):
+                    if run_used.get(nm, 0) > 0.10 * len(run):
                         continue
                     d_app = nc.distance(vec, sv, model)
                     mx, my, sx, sy = role_prior[nm]

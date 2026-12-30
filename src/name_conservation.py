@@ -482,6 +482,8 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
     # 3. Restarts, crossings, and #25 backfill.
     app = Appearance(pre["hair"], None, boxes, pre["kit"]) if pre else Appearance(inputs["hair"], bands, boxes)
     sigs, amodel = learn_signatures(app, D["drawn"], piece_of, pieces)
+    if ctx is not None:
+        ctx.update(app=app, sigs=sigs, model=amodel, boxes=boxes)
     log["signatures"] = len(sigs)
 
     visible = {}

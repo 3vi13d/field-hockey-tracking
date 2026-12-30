@@ -150,8 +150,6 @@ def main(argv=None):
         wg.dump_pickle(lookup, os.path.join(rdir, f'{ra.name}_lookup.pkl'))
         wg.dump_json(rep, os.path.join(rdir, 'rules_report.json'), indent=1)
         wg.dump_json(crep, os.path.join(rdir, 'name_conservation.json'), indent=1)
-        with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
-            f.write(json.dumps(T3))
         wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:

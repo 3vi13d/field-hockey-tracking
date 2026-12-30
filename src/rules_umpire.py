@@ -22,6 +22,7 @@ import team_kit_seed as tks
 import name_conservation as nc
 import rules_layer as rl
 import umpire_kit as uk
+import drawn_names_to_tracks as dnt
 
 
 def umpire_groups(T):
@@ -121,6 +122,8 @@ def main(argv=None):
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
+        # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
+        names_rep = dnt.apply(T3, D3, dnt.roster_names(root))
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
@@ -135,6 +138,7 @@ def main(argv=None):
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
+        wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)
         if seed is not None:
             wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
         if ball_path:

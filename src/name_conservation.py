@@ -961,11 +961,15 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
 
     edge_reentry_frames = 0
     if candidates:
-        # Infer the frame extent over all tracks, including other teams.
-        boxes_all = [t["bbox"] for fr in tracks["frames"] for t in fr["tracks"]]
-        frame_w = max(0.0, max(map(itemgetter(2), boxes_all), default=0.0))
-        frame_h = max(0.0, max(map(itemgetter(3), boxes_all), default=0.0))
-        del boxes_all
+        size = valid_frame_size(inputs.get("frame_size")) or metadata_frame_size(tracks)
+        if size:
+            frame_w, frame_h = size
+        else:
+            # No frame size was supplied: infer it over all tracks, including other teams.
+            boxes_all = [t["bbox"] for fr in tracks["frames"] for t in fr["tracks"]]
+            frame_w = max(0.0, max(map(itemgetter(2), boxes_all), default=0.0))
+            frame_h = max(0.0, max(map(itemgetter(3), boxes_all), default=0.0))
+            del boxes_all
 
     def frame_edges(bb):
         e = set()
@@ -1163,9 +1167,93 @@ def load_chain(root, drawn_path, homography):
     return base, _load_json(os.path.join(run, "clean_apply.json")), inputs
 
 
-def apply_from_chain(root, drawn_path, D, tracks, homography, loaded=None, ctx=None):
+def valid_frame_size(size):
+    try:
+        w, h = size
+        w, h = float(w), float(h)
+    except (TypeError, ValueError):
+        return None
+    if math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
+        return w, h
+    return None
+
+
+def metadata_frame_size(meta):
+    """Frame size recorded in a game config or in track metadata."""
+    if not isinstance(meta, dict):
+        return None
+    for size in (meta.get("frame_size"), (meta.get("width"), meta.get("height")),
+                 (meta.get("frame_width"), meta.get("frame_height"))):
+        valid = valid_frame_size(size)
+        if valid:
+            return valid
+    return None
+
+
+def video_frame_size(video):
+    """Read only the width and height from video metadata; do not decode frames."""
+    if not video or not os.path.isfile(video):
+        return None
+    import struct
+    try:
+        with open(video, "rb") as f:
+            end = f.seek(0, 2)
+
+            def atoms(start, stop):
+                pos = start
+                while pos + 8 <= stop:
+                    f.seek(pos)
+                    size, kind = struct.unpack(">I4s", f.read(8))
+                    head = 8
+                    if size == 1:
+                        size = struct.unpack(">Q", f.read(8))[0]
+                        head = 16
+                    elif size == 0:
+                        size = stop - pos
+                    if size < head or pos + size > stop:
+                        return
+                    yield kind, pos + head, pos + size
+                    pos += size
+
+            # MP4 and MOV store each track's dimensions in the track header.
+            for kind, a, b in atoms(0, end):
+                if kind == b"moov":
+                    for k, c, d in atoms(a, b):
+                        if k == b"trak":
+                            for t, e, h in atoms(c, d):
+                                if t == b"tkhd" and h - e >= 8:
+                                    f.seek(h - 8)
+                                    w, ht = struct.unpack(">II", f.read(8))
+                                    size = valid_frame_size((w / 65536, ht / 65536))
+                                    if size:
+                                        return size
+    except (OSError, struct.error):
+        return None
+    try:
+        import cv2
+    except ImportError:
+        return None
+    cap = cv2.VideoCapture(str(video))
+    try:
+        return valid_frame_size((cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    finally:
+        cap.release()
+
+
+def pipeline_frame_size(ra, ua, tracks):
+    for path in dict.fromkeys(p for p in (getattr(ra, "game_config", None), getattr(ua, "game_config", None)) if p):
+        size = metadata_frame_size(_load_json(path))
+        if size:
+            return size
+    return (metadata_frame_size(tracks) or metadata_frame_size(tracks.get("params"))
+            or video_frame_size(getattr(ua, "video", None)) or video_frame_size((tracks.get("params") or {}).get("video")))
+
+
+def apply_from_chain(root, drawn_path, D, tracks, homography, loaded=None, ctx=None, frame_size=None):
     """Run conservation on a dup3sd_b output, reading the chain outputs written beside it."""
     base, kit_report, inputs = loaded or load_chain(root, drawn_path, homography)
+    if frame_size is not None:
+        inputs = dict(inputs, frame_size=frame_size)
     return conserve(D, base, kit_report, tracks, inputs, ctx=ctx)
 
 

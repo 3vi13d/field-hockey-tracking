@@ -122,7 +122,8 @@ def main(argv=None):
             req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(umpire_groups(T)).items()}
             early = (req, pool.submit(uk.read_frames, ua.video, req)) if req else None
             nc_ctx = {}
-            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography, loaded, ctx=nc_ctx)
+            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography, loaded, ctx=nc_ctx,
+                                          frame_size=nc.pipeline_frame_size(ra, ua, T))
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None

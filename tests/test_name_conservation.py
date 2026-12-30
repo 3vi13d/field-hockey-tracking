@@ -199,6 +199,30 @@ class PanReentryTest(unittest.TestCase):
         # Earlier identity on the same track is untouched.
         self.assertEqual(nc.label_of(out["drawn"][(start - 300, 20)]), "14")
 
+    def test_known_frame_size_skips_scan_and_missing_size_falls_back(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import json
+        import tempfile
+
+        D, B, T, I, start, cut = pan_scene()
+        fallback, _ = nc.conserve(D, B, {}, T, I)
+        known = dict(I, frame_size=(1986, 1108))
+        with patch.object(nc, "itemgetter", side_effect=AssertionError("scanned all boxes")):
+            out, _ = nc.conserve(D, B, {}, T, known)
+        self.assertEqual(out["drawn"], fallback["drawn"])
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {"22"})
+
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "game.json")
+            with open(cfg, "w") as f:
+                json.dump({"width": 1920, "height": 1080}, f)
+            ra, ua = SimpleNamespace(game_config=cfg), SimpleNamespace(video=os.path.join(d, "missing.mp4"))
+            self.assertEqual(nc.pipeline_frame_size(ra, ua, T), (1920.0, 1080.0))
+            with open(cfg, "w") as f:
+                json.dump({}, f)
+            self.assertIsNone(nc.pipeline_frame_size(ra, ua, T))
+
     def test_noisy_kit_on_reentry_uses_continuous_confirmed_piece(self):
         D, B, T, I, start, cut = pan_scene()
         self.set_kit(I, 20, start, cut - 1)

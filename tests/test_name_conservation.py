@@ -199,6 +199,29 @@ class PanReentryTest(unittest.TestCase):
         # Earlier identity on the same track is untouched.
         self.assertEqual(nc.label_of(out["drawn"][(start - 300, 20)]), "14")
 
+    def test_noisy_kit_on_reentry_uses_continuous_confirmed_piece(self):
+        D, B, T, I, start, cut = pan_scene()
+        self.set_kit(I, 20, start, cut - 1)
+        rows = I["bands"]
+        mask = (rows[:, 1] == 20) & (rows[:, 0] >= start) & (rows[:, 0] < cut)
+        m = nc.nanmedian(rows[mask][:, 4:13])
+        self.assertEqual(nc.team_labels(m[0:3], model()["shirt"])[0], "B")
+        out, rep = nc.conserve(D, B, {}, T, I)
+        self.assertEqual(set(self.reentry_labels(out, start, cut)), {"22"})
+        self.assertTrue(any(e["kind"] == "edge_reentry" for e in rep["backfill"]["events"]))
+
+    def test_other_kit_on_reentry_and_confirmed_piece_stays_unnamed(self):
+        D, B, T, I, start, cut = pan_scene()
+        self.set_kit(I, 20, start, cut + 200)
+        out, rep = nc.conserve(D, B, {}, T, I)
+        self.assertFalse(any(e["kind"] == "edge_reentry" for e in rep["backfill"]["events"]))
+
+    def set_kit(self, I, tid, lo, hi):
+        rows = I["bands"]
+        mask = (rows[:, 1] == tid) & (rows[:, 0] >= lo) & (rows[:, 0] < hi + 1)
+        rows[mask, 4] = 49
+        rows[mask, 10] = 49
+
     def test_no_same_name_exit_at_that_edge_stays_unnamed(self):
         D, B, T, I, start, cut = pan_scene(exit_edge="L")
         out, _ = nc.conserve(D, B, {}, T, I)

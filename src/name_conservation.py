@@ -967,7 +967,9 @@ def conserve(D, base, kit_report, tracks, inputs, ctx=None):
             if len(names) != 1 or lb[names[0]] < 0.5 * len(fb):
                 continue
             name = names[0]
-            if name not in sigs or not home_kit(a):
+            # Players re-entering at a frame edge can give mixed kit-colour readings. The unnamed
+            # piece runs straight into the confirmed piece, so that piece's kit also counts.
+            if name not in sigs or not (home_kit(a) or home_kit(b)):
                 continue
             start = fa[0]
             entry = frame_edges(boxes[tid][start])

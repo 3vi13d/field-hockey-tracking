@@ -403,7 +403,6 @@ def main(argv=None):
             idx = index_tracks(json.load(f))
         stage_inputs = None
         if any(c.get("stage", "final") != "final" and c.get("status") != "superseded" for c in cases["cases"]):
-            import sys
             import types
             results[name], stage_inputs = _stage_helper(HERE).score_routed(
                 types.SimpleNamespace(score_cases=score_cases, index_tracks=index_tracks), cases, load_drawn(dpath), idx, dpath, root, pitch=pitch)

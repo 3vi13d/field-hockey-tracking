@@ -1,4 +1,6 @@
+import json
 import os
+import tempfile
 import sys
 import unittest
 
@@ -56,6 +58,70 @@ class NamedLowConfidenceTest(unittest.TestCase):
         T = dict(frames=[dict(win_frame=1, tracks=[named(48, 0.18, "14", staff=True)])])
         nlc.keep_named(T, dict(drawn={(1, 48): ("14", "x")}))
         self.assertEqual(T["frames"][0]["tracks"][0]["conf"], 0.18)
+
+
+class RosterGuardTest(unittest.TestCase):
+    def guard(self, jersey):
+        roster = dict(
+            players={
+                jersey: dict(first_name="Keeper", role="gk_only"),
+                "31": dict(first_name="Other", role="outfield"),
+            },
+            goalkeepers=[dict(first_name="Second", jersey="42")],
+            inactive=[dict(first_name="Former", jersey="55")],
+        )
+        with tempfile.TemporaryDirectory() as root:
+            os.mkdir(os.path.join(root, "_pipeline"))
+            with open(os.path.join(root, "_pipeline", "varsity_home_roster.json"), "w") as f:
+                json.dump(roster, f)
+            return nlc.load_roster_rules(root)
+
+    def run_box(self, guard, number, team, profile=None, **kw):
+        t = named(101, .21, number, **kw)
+        t["team"] = team
+        if profile is not None:
+            t["roster_profile"].update(profile)
+        T = dict(frames=[dict(win_frame=1, tracks=[t])])
+        rep = nlc.keep_named(T, dict(drawn={(1, 101): (number, "x")}), roster_rules=guard)
+        return t, rep
+
+    def test_goalkeeper_only_player_is_not_restored_on_outfield_tracks(self):
+        for number in ("30", "46"):
+            guard = self.guard(number)
+            for team in ("A", "B", "umpire"):
+                t, rep = self.run_box(guard, number, team)
+                self.assertEqual(t["conf"], .21)
+                self.assertNotIn("low_conf_named_from_conf", t)
+                self.assertEqual(rep["restored_frames"], 0)
+                self.assertEqual(len(rep["blocked"]), 1)
+            for team in ("gk", "A_gk", "gk_A"):
+                t, _ = self.run_box(guard, number, team)
+                self.assertEqual(t["conf"], .30)
+
+    def test_roster_goalkeeper_list_and_inactive_players_are_guarded(self):
+        guard = self.guard("30")
+        for number in ("42", "55", "99"):
+            t, _ = self.run_box(guard, number, "A")
+            self.assertEqual(t["conf"], .21, number)
+        t, _ = self.run_box(guard, "31", "A")
+        self.assertEqual(t["conf"], .30)
+
+    def test_conflicting_or_wrong_team_profile_is_not_restored(self):
+        guard = self.guard("30")
+        t, _ = self.run_box(guard, "31", "B")
+        self.assertEqual(t["conf"], .21)
+        t, _ = self.run_box(guard, "31", "A", profile=dict(jersey_number="30"))
+        self.assertEqual(t["conf"], .21)
+
+    def test_guard_chooses_another_eligible_box(self):
+        guard = self.guard("30")
+        bad = named(101, .28, "31")
+        bad["team"] = "B"
+        good = named(102, .20, "31")
+        T = dict(frames=[dict(win_frame=1, tracks=[bad, good])])
+        nlc.keep_named(T, dict(drawn={(1, 101): ("31", "x"), (1, 102): ("31", "x")}), roster_rules=guard)
+        self.assertEqual(bad["conf"], .28)
+        self.assertEqual(good["conf"], .30)
 
 
 if __name__ == "__main__":

@@ -37,8 +37,6 @@ for g in ("dn", "mc"):
      raise RuntimeError(p.stdout[-2000:] + "\n" + p.stderr[-4000:])
     lines = p.stdout.splitlines()
     ex = [float(l.split()[1]) for l in lines if l.startswith("EXTRA ")][0]
-    nct = [float(l.split()[1]) for l in lines if l.startswith("NC_TIME ")]
-    assert len(nct) == 1, nct
     expected = paths(g, BASE_RUN[g] if variant == "base" else S["runs"][g])["drawn"]
     identical = md5(rd / "umpire" / f"{g}_umpire_drawn.pkl") == md5(expected)
     if not identical:
@@ -49,7 +47,7 @@ for g in ("dn", "mc"):
      assert len(vals) == 1, (key, vals)
      stages[key] = round(vals[0], 4)
     runs.append(dict(round=r, variant=variant, chain_wall=round(wall, 4), rules_umpire=ex,
-                     name_conservation=round(nct[0], 4), identical=identical, **stages))
+                     identical=identical, **stages))
  summary = {}
  for metric in ("chain_wall", "rules_umpire", "single_digit", "folded_chain"):
   b = [x[metric] for x in runs if x["variant"] == "base"]

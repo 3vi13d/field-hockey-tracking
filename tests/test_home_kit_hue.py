@@ -183,6 +183,119 @@ class SharedVideoPassTest(unittest.TestCase):
             self.assertEqual(cache, {})
 
 
+class StoredHomeKitTest(unittest.TestCase):
+    def setUp(self):
+        import copy
+        import pickle
+        import tempfile
+        from unittest import mock
+        import cv2
+        import home_kit_cache as hkc
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.hkc = hkc
+        p = lambda n: os.path.join(self.tmp.name, n)
+        self.video, self.bands, self.cache = p("video.mp4"), p("bands.npz"), p("cache.pkl")
+        with open(self.video, "wb") as f:
+            f.write(b"original video")
+
+        def ab(bgr):
+            lab = cv2.cvtColor(np.array([[bgr]], np.uint8), cv2.COLOR_BGR2LAB)[0, 0]
+            return (float(lab[1]) - 128, float(lab[2]) - 128)
+
+        home, away = ab((180, 60, 20)), ab((220, 220, 220))
+        midway = tuple((x + y) / 2 for x, y in zip(home, away))
+        np.savez(self.bands, rows=rows_for(midway, away))
+        self.copy = copy.deepcopy
+        self.T = {"frames": [
+            {"win_frame": f, "tracks": [dict(track_id=1, team="B", conf=1, bbox=[20, 10, 80, 110])]}
+            for f in range(30)]}
+
+        def samples(video, chosen, model=None, jersey_cache=None):
+            out = {}
+            for tid, obs in chosen.items():
+                out[tid] = dict(low=[(f, np.array(home)) for f, _ in obs[::hk.STEP]],
+                                up=[np.array(home) for _ in obs[::hk.STEP]],
+                                sock=[np.array(home) for _ in obs[::hk.STEP]])
+            return out
+
+        def decode(video, need, process):
+            return [(f, process(f, np.zeros((120, 100, 3), np.uint8))) for f in sorted(need)]
+
+        class OCR:
+            def __init__(self, **kwargs):
+                pass
+
+            def __call__(self, crop, **kwargs):
+                return [[None, "7", 0.99]], None
+
+        direct = copy.deepcopy(self.T)
+        with mock.patch.object(hk, "sample_tracks", samples), mock.patch.object(hk, "_decode", decode), \
+                mock.patch("rapidocr_onnxruntime.RapidOCR", OCR):
+            self.data = hkc.build(direct, self.video, self.bands, "game")
+        self.direct = direct
+        with open(self.cache, "wb") as f:
+            pickle.dump(self.data, f)
+
+    def load(self):
+        s = self.hkc.Stored(self.cache)
+        s.validate(self.video, self.bands, "game")
+        return s
+
+    def test_stored_input_matches_extraction_without_video_decoding(self):
+        from unittest import mock
+        s = self.load()
+        T = self.copy(self.T)
+        with mock.patch.object(hk, "_decode", side_effect=AssertionError("pipeline decoded video")), \
+                mock.patch.object(hk, "sample_tracks", side_effect=AssertionError("pipeline sampled video")):
+            restored = hk.restore_home_kit(T, self.video, self.bands, stored=s)
+            reads = s.jersey_reads(T, restored)
+        self.assertTrue(restored)
+        self.assertEqual(T, self.direct)
+        self.assertEqual(reads, self.data["jersey_reads"])
+        self.assertTrue(reads[1])
+        self.assertEqual(self.data["video_md5"], self.hkc.file_md5(self.video))
+        self.assertIn("code_version", self.data)
+
+    def test_stale_changed_or_missing_cache_is_refused(self):
+        import pickle
+        from unittest import mock
+
+        with open(self.video, "wb") as f:
+            f.write(b"changed video")
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "video md5 mismatch"):
+            self.load()
+        with open(self.video, "wb") as f:
+            f.write(b"original video")
+
+        with mock.patch.object(self.hkc, "code_md5", return_value="different"):
+            with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "code changed"):
+                self.load()
+
+        s = self.load()
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "game mismatch"):
+            s.validate(self.video, self.bands, "other game")
+
+        T = self.copy(self.T)
+        T["frames"][0]["tracks"][0]["bbox"][0] += 1
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "candidate tracks differ"):
+            hk.restore_home_kit(T, self.video, self.bands, stored=s)
+
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "jersey boxes differ"):
+            s.jersey_reads(self.T, self.data["restored"])
+
+        with open(self.bands, "ab") as f:
+            f.write(b"changed")
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "bands input mismatch"):
+            self.load()
+
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "file not found"):
+            self.hkc.Stored(self.cache + ".missing")
+        with self.assertRaisesRegex(self.hkc.HomeKitCacheError, "no stored input"):
+            self.hkc.resolve(self.tmp.name, None, [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

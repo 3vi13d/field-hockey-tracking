@@ -65,8 +65,15 @@ def kit_seed_report(ra, ua, T, root):
     return rep
 
 
-def main(argv=None):
+def main(argv=None, extract_home_kit=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    home_cache_path = None
+    if '--home-kit-cache' in argv:
+        i = argv.index('--home-kit-cache')
+        if i + 1 >= len(argv):
+            raise ValueError('--home-kit-cache requires a file')
+        home_cache_path = argv[i + 1]
+        del argv[i:i + 2]
     kit_lookup = None
     seed_report = '--kit-seed-report' in argv
     if seed_report:
@@ -91,6 +98,15 @@ def main(argv=None):
     sys.path.insert(0, root)
     import safe_output as wg
     ua = uk.parse(['--tracks', ra.tracks, '--drawn', ra.drawn, *argv[cut + 1:]])
+    import home_kit_cache as hkc
+    stored_home = None
+    video_pool = None
+    video_hash = None
+    if extract_home_kit is None:
+        cache_path = hkc.resolve(root, home_cache_path, [getattr(ua, 'game_config', None), getattr(ra, 'game_config', None)])
+        stored_home = hkc.Stored(cache_path)
+        video_pool = ThreadPoolExecutor(1)
+        video_hash = video_pool.submit(hkc.file_md5, str(ua.video)) if getattr(ua, 'video', None) else None
     ball_pool = None
     if ball_path:
         # Read the ball inputs while the rules and umpire layers run.
@@ -128,8 +144,15 @@ def main(argv=None):
             D3, T3, urep = uk.compute(ua, T2, D2, early)
         restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
         import home_kit_hue as hkh
+        video, bands = getattr(ua, 'video', None), getattr(ua, 'bands', None)
         jersey_cache = {}
-        home_restored = hkh.restore_home_kit(T3, getattr(ua, 'video', None), getattr(ua, 'bands', None), jersey_cache=jersey_cache)
+        capture = {}
+        if extract_home_kit is not None:
+            extraction_before = (hkc.file_md5(video), hkc.file_md5(bands))
+            home_restored = hkh.restore_home_kit(T3, video, bands, jersey_cache=jersey_cache, capture=capture)
+        else:
+            stored_home.validate(video, bands, ua.name, video_hash=video_hash)
+            home_restored = hkh.restore_home_kit(T3, video, bands, stored=stored_home)
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
@@ -140,8 +163,12 @@ def main(argv=None):
                 shared_H = np.array(z_shared['H_img_to_pitch_yd'], copy=True)
                 rrp_extra['H'] = shared_H
         shared_tracks = {}
+        if extract_home_kit is not None:
+            reads = hkh.read_restored_jerseys(T3, video, home_restored, jersey_cache=jersey_cache)
+            extract_home_kit(hkc.finish(T3, video, bands, ua.name, home_restored, capture, reads, extraction_before))
+            return None
         if home_restored:
-            extra_reads = hkh.read_restored_jerseys(T3, getattr(ua, 'video', None), home_restored, jersey_cache=jersey_cache)
+            extra_reads = stored_home.jersey_reads(T3, home_restored)
             if extra_reads:
                 merged = dict(rrp_extra.get('raw_reads') or {})
                 for tid, rows in extra_reads.items():
@@ -189,6 +216,8 @@ def main(argv=None):
             f.write(json.dumps(T3))
         wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)
     finally:
+        if video_pool is not None:
+            video_pool.shutdown(wait=True)
         if ball_pool is not None:
             ball_pool.shutdown(wait=False)
         if gc_on:

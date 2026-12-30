@@ -388,11 +388,14 @@ def extend_stretches(stretches, samples, present):
     return out
 
 
-def restore_home_kit(T, video, bands_path, jersey_cache=None):
+def restore_home_kit(T, video, bands_path, jersey_cache=None, stored=None, capture=None):
     """Relabel team B tracks whose lower-shirt hue/chroma matches the learned home kit."""
     rows = np.load(bands_path)["rows"]
     model = learn_shirt_chroma(rows)
     if model is None or not video:
+        if stored is not None:
+            from home_kit_cache import fail
+            fail("cannot restore: no colour model or source video")
         return []
     by = {}
     roles = {}
@@ -417,7 +420,14 @@ def restore_home_kit(T, video, bands_path, jersey_cache=None):
         if named.get(tid, False):
             continue
         chosen[tid] = obs
-    samples = sample_tracks(video, chosen, model=model, jersey_cache=jersey_cache)
+    if stored is not None:
+        stored.check_tracks(chosen)
+        samples = stored.data["colour_samples"]
+    else:
+        samples = sample_tracks(video, chosen, model=model, jersey_cache=jersey_cache)
+        if capture is not None:
+            capture["colour_samples"] = samples
+            capture["chosen"] = chosen
     changed = []
     restore_ids = set()
     for tid, obs in chosen.items():

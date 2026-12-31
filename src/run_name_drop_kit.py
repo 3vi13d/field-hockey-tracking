@@ -180,7 +180,10 @@ def refresh_carry_cache(wg, root, run):
         name = max(counts, key=counts.get) if counts else None
         if name != cache[i]["name"]:
             cache[i] = dict(cache[i], name=name)
-    wg.dump_pickle(cache, os.path.join(run, "piece_cache.pkl"), protocol=pickle.HIGHEST_PROTOCOL)
+    out_name = "piece_cache_refreshed.pkl" if CACHE_STATE["rebuild_piece"] else "piece_cache.pkl"
+    wg.dump_pickle(cache, os.path.join(run, out_name), protocol=pickle.HIGHEST_PROTOCOL)
+    if CACHE_STATE["rebuild_piece"]:
+        CACHE_STATE["piece_cache"] = os.path.join(run, out_name)
 
 
 @contextmanager
@@ -258,7 +261,7 @@ def inline_kit_data(wg, root, run, config):
 
     runtime = dict(config)
     runtime["team_lookup"] = os.path.join(run, "team_lookup_inline.pkl")
-    runtime["piece_cache"] = os.path.join(run, "piece_cache.pkl")
+    runtime["piece_cache"] = CACHE_STATE.get("piece_cache") or os.path.join(run, "piece_cache.pkl")
     original_config = os.environ.get("FHT_NAME_KIT_CONFIG")
 
     # Save only the small configuration; the lookup itself stays in memory.
@@ -354,6 +357,8 @@ def main():
             execute(os.path.join(here, "clean_single_digit_name_kit.py"))
             if "team_lookup" not in config:
                 refresh_carry_cache(wg, root, run)
+            if CACHE_STATE.get("piece_cache"):
+                runtime["piece_cache"] = CACHE_STATE["piece_cache"]
             carry = p("v6_9/carry_over.py")
             with open(carry) as f:
                 source = f.read()

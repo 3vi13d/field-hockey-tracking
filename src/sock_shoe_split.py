@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import pickle
+import statistics
 from collections import defaultdict
 
 import numpy as np
@@ -52,7 +53,7 @@ def _source(v):
 
 
 def _median(vals):
-    return float(np.median(vals))
+    return float(statistics.median(vals))
 
 
 def apply(root, game, tracks, D, bands_path):
@@ -79,14 +80,10 @@ def apply(root, game, tracks, D, bands_path):
     with open(reads_path, "rb") as f:
         reads = pickle.load(f)
 
-    sock = {}
-    for r in bands:
-        if r[3] == 0 and np.isfinite(r[10]):
-            sock[(int(r[0]), int(r[1]))] = float(r[10])
-    shoe = {}
-    for r in shoes:
-        if np.isfinite(r[2]):
-            shoe[(int(r[0]), int(r[1]))] = float(r[2])
+    sock_rows = bands[(bands[:, 3] == 0) & np.isfinite(bands[:, 10])]
+    sock = {(int(a), int(b)): float(c) for a, b, c in zip(sock_rows[:, 0], sock_rows[:, 1], sock_rows[:, 10])}
+    shoe_rows = shoes[np.isfinite(shoes[:, 2])]
+    shoe = {(int(a), int(b)): float(c) for a, b, c in zip(shoe_rows[:, 0], shoe_rows[:, 1], shoe_rows[:, 2])}
 
     teams = defaultdict(lambda: defaultdict(list))
     team_of = {}
@@ -99,7 +96,18 @@ def apply(root, game, tracks, D, bands_path):
             if team in ("A", "B"):
                 teams[team][fi].append(t["track_id"])
 
+    rel_cache = {}
+
     def rels(fi, tid):
+        key = (fi, tid)
+        hit = rel_cache.get(key)
+        if hit is not None:
+            return hit
+        out = _rels(fi, tid)
+        rel_cache[key] = out
+        return out
+
+    def _rels(fi, tid):
         team = team_of.get((fi, tid))
         if team not in ("A", "B"):
             return None, None

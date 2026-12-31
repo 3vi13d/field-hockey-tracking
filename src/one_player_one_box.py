@@ -8,6 +8,8 @@ two real players without dropping a real player.
 """
 from collections import defaultdict
 
+import numpy as np
+
 MIN_CONF = 0.30
 MIN_IOM = 0.20
 MAX_OFFSET_SPAN = 0.45
@@ -36,11 +38,17 @@ def _centre(b):
 
 def _life(T):
     life = defaultdict(int)
+    umpires = []
     for fr in T["frames"]:
+        umps = []
         for t in fr["tracks"]:
-            if _drawn(t):
+            if t.get("conf", 1.0) >= MIN_CONF and not t.get("staff"):
                 life[t["track_id"]] += 1
-    return life
+                if t.get("team") == "umpire":
+                    umps.append(t)
+        if len(umps) > 1:
+            umpires.append((fr["win_frame"], umps))
+    return life, umpires
 
 
 def _survivor(a, b, life):
@@ -63,12 +71,10 @@ def _offset_span(samples):
 
 
 def resolve(T, D=None, bands=None, hair=None):
-    life = _life(T)
+    life, umpires = _life(T)
     # Collect same-label umpire overlaps.
     pair_frames = defaultdict(list)
-    for fr in T["frames"]:
-        fi = fr["win_frame"]
-        umps = [t for t in fr["tracks"] if _drawn(t) and t.get("team") == "umpire"]
+    for fi, umps in umpires:
         for i in range(len(umps)):
             for j in range(i + 1, len(umps)):
                 a, b = umps[i], umps[j]
@@ -99,26 +105,65 @@ def resolve(T, D=None, bands=None, hair=None):
             drop["dup_box_suppressed_by"] = keep["track_id"]
             drop["one_player_one_box"] = "same_umpire_label"
             suppressed.append(dict(frame=fr["win_frame"], dropped=drop["track_id"], kept=keep["track_id"]))
-    _resolve_players(T, life, _index_rows(bands), _index_rows(hair), suppressed)
+    _resolve_players(T, life, bands, hair, suppressed)
     return dict(suppressed_frames=len(suppressed), suppressed=suppressed)
 
 
-def _index_rows(rows):
+def _index_rows(rows, tracks=None):
     idx = {}
     if rows is None:
         return idx
+    if isinstance(rows, np.ndarray):
+        if tracks is not None and len(rows):
+            rows = rows[np.isin(rows[:, 1].astype(np.int64), list(tracks))]
+        rows = rows.tolist()
     for r in rows:
-        idx[(int(r[0]), int(r[1]))] = r
+        tid = int(r[1])
+        if tracks is not None and tid not in tracks:
+            continue
+        idx[(int(r[0]), tid)] = r
     return idx
 
 
-def _dist(idx, fi, a, b, sl):
-    ra, rb = idx.get((fi, a)), idx.get((fi, b))
-    if ra is None or rb is None:
+class _Appearance:
+    """Look up and cache appearance signatures only for the tracks needed."""
+
+    def __init__(self, rows, tracks):
+        self.cache = {}
+        self.rows = None
+        self.source = rows
+        if isinstance(rows, np.ndarray) and rows.ndim == 2 and len(rows):
+            frames = rows[:, 0]
+            if np.all(frames[1:] >= frames[:-1]) and np.all(frames == frames.astype(np.int64)):
+                self.frames = frames
+                return
+        self.rows = _index_rows(rows, tracks)
+
+    def row(self, fi, tid):
+        if self.rows is not None:
+            return self.rows.get((fi, tid))
+        left = int(np.searchsorted(self.frames, fi, side="left"))
+        right = int(np.searchsorted(self.frames, fi, side="right"))
+        for i in range(right - 1, left - 1, -1):
+            r = self.source[i]
+            if int(r[1]) == tid:
+                return r
         return None
-    va = [float(x) for x in ra[sl]]
-    vb = [float(x) for x in rb[sl]]
-    if any(x != x for x in va + vb):
+
+    def signature(self, fi, tid, sl):
+        key = (fi, tid, sl.start, sl.stop)
+        if key not in self.cache:
+            r = self.row(fi, tid)
+            v = None if r is None else [float(x) for x in r[sl]]
+            if v is not None and any(x != x for x in v):
+                v = None
+            self.cache[key] = v
+        return self.cache[key]
+
+
+def _dist(idx, fi, a, b, sl):
+    va, vb = idx.signature(fi, a, sl), idx.signature(fi, b, sl)
+    if va is None or vb is None:
         return None
     return sum((x - y) ** 2 for x, y in zip(va, vb)) ** 0.5
 
@@ -165,30 +210,59 @@ def _windows(fis):
 
 
 def _resolve_players(T, life, bands, hair, suppressed):
-    if not bands:
+    if bands is None or len(bands) == 0:
         return
     first = {}
-    frames_of = defaultdict(list)
-    for fr in T["frames"]:
-        fi = fr["win_frame"]
-        for t in fr["tracks"]:
-            if _drawn(t):
-                first.setdefault(t["track_id"], fi)
-                frames_of[t["track_id"]].append(fi)
     pair = defaultdict(list)
     by_frame = {}
     for fr in T["frames"]:
         fi = fr["win_frame"]
-        by_frame[fi] = {t["track_id"]: t for t in fr["tracks"]}
-        ts = [t for t in fr["tracks"] if _drawn(t) and t.get("team") in ("A", "B")]
-        for i in range(len(ts)):
-            for j in range(i + 1, len(ts)):
-                a, b = ts[i], ts[j]
-                if a.get("team") != b.get("team"):
-                    continue
-                if _iom(a["bbox"], b["bbox"]) < 0.20:
-                    continue
-                pair[tuple(sorted((a["track_id"], b["track_id"])))].append(fi)
+        team_a, team_b = [], []
+        for i, t in enumerate(fr["tracks"]):
+            if t.get("conf", 1.0) >= MIN_CONF and not t.get("staff"):
+                tid = t["track_id"]
+                if tid not in first:
+                    first[tid] = fi
+                team = t.get("team")
+                if team == "A":
+                    team_a.append((t["bbox"][0], i, t))
+                elif team == "B":
+                    team_b.append((t["bbox"][0], i, t))
+        found = []
+        for group in (team_a, team_b):
+            n = len(group)
+            if n < 2:
+                continue
+            group.sort(key=lambda e: e[0])
+            for k in range(n - 1):
+                _, i, a = group[k]
+                ab = a["bbox"]
+                a_end = ab[2]
+                for m in range(k + 1, n):
+                    b_start, j, b = group[m]
+                    if b_start >= a_end:
+                        break
+                    bb = b["bbox"]
+                    if bb[1] >= ab[3] or ab[1] >= bb[3]:
+                        continue
+                    if _iom(ab, bb) < 0.20:
+                        continue
+                    found.append((i, j) if i < j else (j, i))
+        if found:
+            found.sort()
+            tracks = fr["tracks"]
+            for i, j in found:
+                x, y = tracks[i]["track_id"], tracks[j]["track_id"]
+                pair[(x, y) if x <= y else (y, x)].append(fi)
+            by_frame[fi] = {t["track_id"]: t for t in tracks}
+
+    long_tracks = set()
+    for (a, b), fis in pair.items():
+        if len(fis) >= 8:
+            long_tracks.add(a)
+            long_tracks.add(b)
+    source_bands, source_hair = bands, hair
+    bands = hair = None
 
     qualified = set()
     qualified_offset = {}
@@ -196,21 +270,28 @@ def _resolve_players(T, life, bands, hair, suppressed):
         for w in _windows(fis):
             if len(w) < 8:
                 continue
-            offs = []
-            for fi in w:
-                ta, tb = by_frame[fi][a], by_frame[fi][b]
-                ca, cb = _centre(ta["bbox"]), _centre(tb["bbox"])
-                scale = (ca[2] + cb[2]) / 2.0
-                offs.append(((ca[0] - cb[0]) / scale, (ca[1] - cb[1]) / scale))
-            if _offset_span(offs) > 0.20:
-                continue
-            if not _appearance_matches(bands, hair, w, a, b):
-                continue
             birth_a, birth_b = first.get(a), first.get(b)
             new_a = birth_a is not None and birth_b is not None and birth_a >= w[0] - 2 and birth_b < w[0] - 5
             new_b = birth_a is not None and birth_b is not None and birth_b >= w[0] - 2 and birth_a < w[0] - 5
             if not (new_a or new_b):
                 continue
+            ba = np.asarray([by_frame[fi][a]["bbox"] for fi in w], dtype=float)
+            bb = np.asarray([by_frame[fi][b]["bbox"] for fi in w], dtype=float)
+            ha = np.maximum(1.0, ba[:, 3] - ba[:, 1])
+            hb = np.maximum(1.0, bb[:, 3] - bb[:, 1])
+            scale = (ha + hb) / 2.0
+            ox = ((ba[:, 0] + ba[:, 2]) / 2.0 - (bb[:, 0] + bb[:, 2]) / 2.0) / scale
+            oy = ((ba[:, 1] + ba[:, 3]) / 2.0 - (bb[:, 1] + bb[:, 3]) / 2.0) / scale
+            sx = float(ox.max() - ox.min())
+            sy = float(oy.max() - oy.min())
+            if (sx ** 2 + sy ** 2) ** 0.5 > 0.20:
+                continue
+            if bands is None:
+                bands = _Appearance(source_bands, long_tracks)
+                hair = _Appearance(source_hair, long_tracks)
+            if not _appearance_matches(bands, hair, w, a, b):
+                continue
+            offs = list(zip(ox.tolist(), oy.tolist()))
             named_split = 0
             for fi in w:
                 na, nb = _number(by_frame[fi][a]), _number(by_frame[fi][b])

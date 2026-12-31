@@ -97,29 +97,43 @@
   "scorer_version": "unnamed_is_miss_v2",
   "note": "Promotion floors use separate precision and corrected coverage. Precision: correct names among drawn scorable names. Coverage: correct names among those names plus unnamed segments where a name was expected. Future promotions must not lower coverage.",
   "dn": {
-   "precision": null,
+   "precision": {
+    "numerator": 48,
+    "denominator": 57,
+    "minimum_correct": 48
+   },
    "coverage": {
-    "numerator": 33,
-    "denominator": 73
+    "numerator": 48,
+    "denominator": 77
    }
   },
   "mc": {
    "precision": {
-    "minimum_pct": 90
+    "numerator": 89,
+    "denominator": 104,
+    "minimum_correct": 89
    },
    "coverage": {
-    "numerator": 73,
-    "denominator": 127
+    "numerator": 89,
+    "denominator": 131
    }
   },
   "mc_corrections": {
    "total": 18,
-   "minimum_passed": 13
+   "minimum_passed": 16
   },
-  "dn_label_correction": "/Users/edcortis/fieldhockey/AI/tam_vs_delnorte_q2_analysis/seg_042_045_ella_split_labels_20261229_215140/eval_v6_0_segment_label_corrections_seg_042_045_ella_20261229.json",
-  "mc_identity_gt_correction": "/Users/edcortis/fieldhockey/AI/tam_vs_mc_q1_analysis/ed_5245_josie_correction_20261229_215157/identity_gt_corrections_ed_5245_josie_20261229.json"
+  "dn_label_correction": "/Users/edcortis/fieldhockey/field-hockey-data/corrections/eval_v6_0_segment_label_corrections_seg_042_045_ella_20261231_133634.json",
+  "mc_identity_gt_correction": "/Users/edcortis/fieldhockey/field-hockey-data/corrections/identity_gt_corrections_ed_5245_josie_20261229.json",
+  "ratchet": {
+   "based_on_commit": "cada9a6",
+   "approved": "Ed Cortis, 3:18 PM PT, 31 Dec 2026",
+   "rule": "Every promotion must raise each floor to the newly promoted score when that score is higher. Never lower a floor. Use raised_score_floors in promotion_qa_gate.py and write a new versioned gate folder before the next promotion.",
+   "exception": "Ed approved setting these floors to the rebuild's scores, including where they are lower than the previous live floors."
+  }
  },
  "single_digit_cases": {
   "dn": "stage_cases/dn.json"
- }
+ },
+ "score_floors_file": "~/fieldhockey/field-hockey-data/gates/live_score_floors_20261231_rebuild.json",
+ "score_floors_source": "3vi13d/field-hockey-data:gates/live_score_floors_20261231_rebuild.json"
 }

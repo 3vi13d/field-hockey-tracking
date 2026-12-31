@@ -103,6 +103,14 @@ def evaluate_pre_delivery(game, checks, preexisting):
     return known, blocking, extra
 
 
+def load_gate_config():
+    cfg = read(HERE / "promotion_qa_config.json")
+    floors_file = cfg.get("score_floors_file")
+    if floors_file:
+        cfg["score_floors"] = read(HERE / Path(floors_file).expanduser())["score_floors"]
+    return cfg
+
+
 def score_floor_problems(game, score, floors):
     """Precision and coverage are separate; coverage may not fall below the promoted baseline."""
     if not isinstance(score, dict) or score.get("scorer_version") != floors["scorer_version"]:
@@ -114,8 +122,14 @@ def score_floor_problems(game, score, floors):
         cn, cd = score["coverage_num"], score["coverage_den"]
         if not pd or not cd:
             return [f"{game}: empty score denominator"]
-        if f.get("precision") and 100 * pn < f["precision"]["minimum_pct"] * pd:
-            problems.append(f"{game}: precision {pn}/{pd} is below {f['precision']['minimum_pct']}%")
+        precision = f.get("precision")
+        if precision and "numerator" in precision:
+            if pn * precision["denominator"] < precision["numerator"] * pd:
+                problems.append(f"{game}: precision {pn}/{pd} is below {precision['numerator']}/{precision['denominator']}")
+            elif pn < precision.get("minimum_correct", 0):
+                problems.append(f"{game}: precision {pn}/{pd} has fewer than {precision['minimum_correct']} correct names")
+        elif precision and 100 * pn < precision["minimum_pct"] * pd:
+            problems.append(f"{game}: precision {pn}/{pd} is below {precision['minimum_pct']}%")
         base = f["coverage"]
         if cn * base["denominator"] < base["numerator"] * cd:
             problems.append(f"{game}: coverage {cn}/{cd} is below {base['numerator']}/{base['denominator']}")
@@ -186,7 +200,7 @@ def main(argv=None):
     ap.add_argument("--inputs", required=True)
     ap.add_argument("--run-dir", required=True)
     a = ap.parse_args(argv)
-    cfg = read(HERE / "promotion_qa_config.json")
+    cfg = load_gate_config()
     inputs = read(a.inputs)
     run = Path(a.run_dir).resolve()
     if not run.is_dir():

@@ -143,12 +143,19 @@ def main(argv=None, extract_home_kit=None):
         video, bands = getattr(ua, 'video', None), getattr(ua, 'bands', None)
         jersey_cache = {}
         capture = {}
+        away_seed = None
+        gcfg_path = getattr(ua, 'game_config', None) or getattr(ra, 'game_config', None)
+        gcfg = json.load(open(gcfg_path)) if gcfg_path and os.path.exists(gcfg_path) else {}
+        fixture, _ = tks.load_fixture(gcfg, gcfg_path, root)
+        if fixture:
+            tmodel = json.load(open(ua.model)) if getattr(ua, 'model', None) and os.path.exists(ua.model) else None
+            away_seed = hkh.away_seed_from_fixture(fixture, tmodel)
         if extract_home_kit is not None:
             extraction_before = hkc.extraction_start(video, bands)
-            home_restored = hkh.restore_home_kit(T3, video, bands, jersey_cache=jersey_cache, capture=capture)
+            home_restored = hkh.restore_home_kit(T3, video, bands, jersey_cache=jersey_cache, capture=capture, away_seed=away_seed)
         else:
             stored_home.validate(video, bands, ua.name)
-            home_restored = hkh.restore_home_kit(T3, video, bands, stored=stored_home)
+            home_restored = hkh.restore_home_kit(T3, video, bands, stored=stored_home, away_seed=away_seed)
         import umpire_labels
         umpire_labels.assign_umpire_labels(T3, ra.homography)
         seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
@@ -182,7 +189,10 @@ def main(argv=None, extract_home_kit=None):
         if bands and os.path.exists(bands):
             with np.load(bands) as bands_file:
                 away_rows = bands_file["rows"]
-        away_rep = ast.apply(T3, D3, away_rows) if away_rows is not None else dict(applied=False, reason="no stored band samples")
+        away_kit = ast.learn_kit_colours(away_rows) if away_rows is not None else None
+        away_rep = ast.apply(T3, D3, away_rows, kit=away_kit) if away_rows is not None else dict(applied=False, reason="no stored band samples")
+        import team_rejoin as trj
+        rejoin_rep = trj.apply(T3, D3, away_rows, away_seed=away_seed, kit=away_kit) if away_rows is not None else dict(applied=False, reason="no stored band samples")
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
@@ -199,6 +209,7 @@ def main(argv=None, extract_home_kit=None):
         wg.dump_json(dup_rep, os.path.join(udir, 'duplicate_box_suppress.json'), indent=1)
         wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)
         wg.dump_json(away_rep, os.path.join(udir, 'away_sock_team.json'), indent=1)
+        wg.dump_json(rejoin_rep, os.path.join(udir, 'team_rejoin.json'), indent=1)
         if seed is not None:
             wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
         if ball_path:

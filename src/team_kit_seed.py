@@ -29,9 +29,7 @@ def _lab(colour):
     if isinstance(colour, dict):
         colour = colour.get('shirt')
     if isinstance(colour, str) and colour.strip().lower() == 'royal blue':
-        import cv2
-        lab = cv2.cvtColor(np.array([[ROYAL_BLUE_RGB]], np.uint8), cv2.COLOR_RGB2LAB)[0, 0].astype(float)
-        return np.array([lab[0], lab[1] - 128.0, lab[2] - 128.0])
+        return np.array([93.0, 39.0, -75.0])
     return tm.colour_lab(colour) if colour else None
 
 

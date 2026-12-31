@@ -65,14 +65,99 @@ def home_score(chroma, model):
     return float(np.dot(np.asarray(chroma, float) - model["B"], axis) / den)
 
 
+GAP_FRAMES = 15
+RESTART_DIST_MAX = 0.30
+
+
+def away_seed_from_fixture(fixture, team_model=None):
+    """Extract per-game opposition shirt/sock Lab chroma from the fixture seed."""
+    if not fixture:
+        return None
+    import team_kit_seed as tks
+    rep = tks.seed_and_confirm(fixture, team_model)
+    if not rep.get("seeded"):
+        return None
+    opp = rep.get("opposition_seed") or {}
+    tam = rep.get("tam_seed") or {}
+    opp_shirt = tks._lab(opp.get("shirt"))
+    opp_socks = tks._lab(opp.get("socks"))
+    tam_shirt = tks._lab(tam.get("shirt"))
+    if opp_shirt is None and opp_socks is None:
+        return None
+    return dict(
+        shirt_ab=None if opp_shirt is None else np.asarray(opp_shirt[1:3], float),
+        sock_ab=None if opp_socks is None else np.asarray(opp_socks[1:3], float),
+        home_shirt_ab=None if tam_shirt is None else np.asarray(tam_shirt[1:3], float),
+    )
+
+
 def white_shirt_pink_socks(shirt_chroma, sock_ab):
+    """Guard against moving an away-kit or unreadable track to team A. Fails closed."""
     if shirt_chroma is None or sock_ab is None:
-        return False
+        return True
     chroma = float(np.hypot(shirt_chroma[0], shirt_chroma[1]))
     return chroma <= WHITE_CHROMA_MAX and float(sock_ab[0]) >= PINK_A_MIN
 
 
-def should_restore(team, role, lower_shirt_ab, upper_shirt_ab, sock_ab, model, named=False, lower_share=None):
+def matches_away_seed(shirt_chroma, sock_ab, away_seed=None, model=None):
+    """True when the kit matches the per-game seeded away kit or is unreadable (fails closed)."""
+    if shirt_chroma is None or sock_ab is None:
+        return True
+    if not away_seed:
+        return white_shirt_pink_socks(shirt_chroma, sock_ab)
+    sh = np.asarray(shirt_chroma, float)
+    sk = np.asarray(sock_ab, float)
+    if model is not None and home_score(sh, model) >= 0.5:
+        return False
+    seed_sh = away_seed.get("shirt_ab")
+    seed_sk = away_seed.get("sock_ab")
+    home_sh = away_seed.get("home_shirt_ab")
+    shirt_match = True
+    if seed_sh is not None:
+        seed_chroma = float(np.hypot(seed_sh[0], seed_sh[1]))
+        if seed_chroma <= WHITE_CHROMA_MAX:
+            shirt_match = float(np.hypot(sh[0], sh[1])) <= WHITE_CHROMA_MAX
+        elif home_sh is not None:
+            shirt_match = float(np.linalg.norm(sh - seed_sh)) <= float(np.linalg.norm(sh - home_sh))
+        else:
+            shirt_match = float(np.linalg.norm(sh - seed_sh)) <= WHITE_CHROMA_MAX
+    sock_match = True
+    if seed_sk is not None:
+        norm = float(np.hypot(seed_sk[0], seed_sk[1]))
+        if norm > 1e-6:
+            # Require positive alignment with seeded away sock chroma and not strongly opposite on b*
+            proj = float(np.dot(sk, seed_sk) / norm)
+            cos_sim = proj / max(1e-6, float(np.hypot(sk[0], sk[1])))
+            sock_match = proj >= PINK_A_MIN and cos_sim >= 0.5
+    return bool(shirt_match and sock_match)
+
+
+def _foot_dist_norm(bb_a, bb_b):
+    ax = 0.5 * (bb_a[0] + bb_a[2])
+    ay = float(bb_a[3])
+    ah = max(1.0, float(bb_a[3] - bb_a[1]))
+    bx = 0.5 * (bb_b[0] + bb_b[2])
+    by = float(bb_b[3])
+    bh = max(1.0, float(bb_b[3] - bb_b[1]))
+    return float(np.hypot(bx - ax, by - ay) / (0.5 * (ah + bh)))
+
+
+def restarted_from_team_b(tid, obs, team_b_ends, gap_frames=GAP_FRAMES, dist_max=RESTART_DIST_MAX):
+    """True when tid starts right where another team-B track just ended."""
+    if not obs or not team_b_ends:
+        return False
+    f0, bb0 = obs[0]
+    for other_tid, f_end, bb_end in team_b_ends:
+        if other_tid == tid:
+            continue
+        gap = f0 - f_end
+        if 1 <= gap <= gap_frames and _foot_dist_norm(bb_end, bb0) <= dist_max:
+            return True
+    return False
+
+
+def should_restore(team, role, lower_shirt_ab, upper_shirt_ab, sock_ab, model, named=False, lower_share=None,
+                   away_seed=None, restarted_from_b=False):
     """Whether one team B track should become team A.
 
     The lower shirt must sit clearly toward the learned home chroma, and that
@@ -85,7 +170,9 @@ def should_restore(team, role, lower_shirt_ab, upper_shirt_ab, sock_ab, model, n
         return False
     if lower_shirt_ab is None:
         return False
-    if white_shirt_pink_socks(upper_shirt_ab, sock_ab):
+    if matches_away_seed(upper_shirt_ab, sock_ab, away_seed=away_seed, model=model):
+        return False
+    if restarted_from_b and matches_away_seed(lower_shirt_ab, sock_ab, away_seed=away_seed, model=model):
         return False
     score = home_score(lower_shirt_ab, model)
     if score < MIN_LOWER_SCORE:
@@ -388,7 +475,7 @@ def extend_stretches(stretches, samples, present):
     return out
 
 
-def restore_home_kit(T, video, bands_path, jersey_cache=None, stored=None, capture=None):
+def restore_home_kit(T, video, bands_path, jersey_cache=None, stored=None, capture=None, away_seed=None):
     """Relabel team B tracks whose lower-shirt hue/chroma matches the learned home kit."""
     if stored is not None:
         model = stored.data["colour_model"]
@@ -437,6 +524,7 @@ def restore_home_kit(T, video, bands_path, jersey_cache=None, stored=None, captu
         stretches = stored.data["restore_plan"]
         restore_ids = set(stretches)
     else:
+        team_b_ends = [(tid, obs[-1][0], obs[-1][1]) for tid, obs in by.items() if obs]
         restore_ids = set()
         for tid, obs in chosen.items():
             low = _median(samples[tid]["low"])
@@ -446,7 +534,9 @@ def restore_home_kit(T, video, bands_path, jersey_cache=None, stored=None, captu
             share = None
             if lows:
                 share = float(np.mean([home_score(v, model) >= LOWER_SHARE_SCORE for _, v in lows]))
-            if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False), lower_share=share):
+            restarted = restarted_from_team_b(tid, obs, team_b_ends)
+            if should_restore("B", "B", low, up, sock, model, named=named.get(tid, False), lower_share=share,
+                              away_seed=away_seed, restarted_from_b=restarted):
                 restore_ids.add(tid)
         if jersey_cache is not None:
             for key in [k for k in jersey_cache if k[1] not in restore_ids]:

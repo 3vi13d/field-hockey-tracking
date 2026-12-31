@@ -271,9 +271,10 @@ def _classified_index(rows, kit):
     return index, candidate
 
 
-def apply(T, D, rows):
+def apply(T, D, rows, kit=None):
     """Move matching team A boxes to team B and drop their Tam names. Returns a report."""
-    kit = learn_kit_colours(rows)
+    if kit is None:
+        kit = learn_kit_colours(rows)
     report = dict(moved_boxes=0, cleared_names=0, tracks=[], applied=bool(kit and away_socks_are_distinct(kit)))
     if not report["applied"]:
         return report

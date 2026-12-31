@@ -4,7 +4,7 @@ import numpy as np
 sys.path.insert(0, os.getcwd()); import safe_output as wg; wg.set_run_dir(os.environ['FHT_RUN_DIR'])
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.abspath(os.path.join(os.path.realpath(__file__), "..", "..", "src"))
-if SRC not in sys.path: sys.path.insert(0, SRC)
+sys.path = [SRC] + [x for x in sys.path if os.path.abspath(x or ".") != HERE]
 from carry_over import apply_carry_over
 from split_tracks import parse_reads
 pcache = pickle.load(open('v6_9/work/piece_cache.pkl', 'rb'))

@@ -7,6 +7,8 @@ import json, pickle
 import sys
 sys.path.insert(0, _wg_os.path.abspath(_wg_os.path.join(_wg_os.path.dirname(_wg_os.path.abspath(__file__)), '..', 'src')))
 from ocr_confusion import cache_reads
+P = json.load(open('_pipeline/player_profiles.json'))['tracks']
+ROSTER = {str(v['jersey_number']) for v in P.values() if v.get('player_name') and v.get('jersey_number') is not None}
 import numpy as np
 T = json.load(open(wg.in_path('v5/tracks_cleaned_v5.json')))
 F = {}
@@ -17,7 +19,7 @@ R = json.load(open(wg.in_path('v4/ocr_A_reads_every_frame.json')))
 reads = {}
 for k, v in R.items():
     fi, tid = k.split(':')
-    rr = cache_reads(v.get('reads', []))
+    rr = cache_reads(v.get('reads', []), ROSTER)
     if rr:
         reads[(int(tid), int(fi))] = rr
 wg.dump_pickle({'F': F, 'Hm': H['H_img_to_pitch_m'], 'valid': H['valid_mask']}, wg.out_path('track_index.pkl'), protocol=pickle.HIGHEST_PROTOCOL)

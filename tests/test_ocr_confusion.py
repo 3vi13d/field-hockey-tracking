@@ -39,6 +39,11 @@ class YyToFourTests(unittest.TestCase):
         got = cache_reads([["2", 0.5], ["1Y", 0.857], ["1H", 0.8], ["7y", 0.756]])
         self.assertEqual(got, [("2", 0.5), ("14", 0.857), ("74", 0.756)])
 
+    def test_mapped_read_off_roster_is_dropped_before_naming_and_carry(self):
+        carry_roster = {"2", "3", "4", "5", "9", "11", "13", "14", "15", "17", "19", "20", "21", "22", "23"}
+        got = cache_reads([["64", 0.9], ["6Y", 0.8], ["7y", 0.756], ["1Y", 0.857], ["14", 0.7]], carry_roster)
+        self.assertEqual(got, [("64", 0.9), ("14", 0.857), ("14", 0.7)])
+
 
 if __name__ == "__main__":
     unittest.main()

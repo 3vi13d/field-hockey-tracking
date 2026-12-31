@@ -24,11 +24,20 @@ def map_yy_to_four(text, confidence):
     return mapped, float(confidence)
 
 
-def cache_reads(raw_reads):
-    """Digit reads kept by the cache, plus Y/y reads mapped to digits."""
+def cache_reads(raw_reads, roster=None):
+    """Digit reads kept by the cache, plus Y/y reads mapped to digits.
+
+    A mapped read that fails the roster check is dropped, so it stays out of
+    naming and carry the same way the unmapped text was discarded before.
+    Existing digit reads are unchanged.
+    """
     out = []
     for text, confidence in raw_reads or []:
+        txt = str(text)
         mapped = map_yy_to_four(text, confidence)
-        if mapped is not None:
-            out.append(mapped)
+        if mapped is None:
+            continue
+        if not txt.isdigit() and roster is not None and mapped[0] not in roster:
+            continue
+        out.append(mapped)
     return out

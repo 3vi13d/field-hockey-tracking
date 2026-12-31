@@ -107,7 +107,7 @@ def install_digit_reads_redirect(rebuilt):
             name = os.fspath(file)
         except TypeError:
             return real_open(file, *args, **kwargs)
-        if os.path.basename(name) == "digit_reads.pkl" and os.path.realpath(name) != target:
+        if isinstance(name, str) and name.endswith("digit_reads.pkl") and os.path.realpath(name) != target:
             mode = args[0] if args else kwargs.get("mode", "r")
             if "r" in str(mode) and "w" not in str(mode) and "a" not in str(mode):
                 return real_open(target, *args, **kwargs)

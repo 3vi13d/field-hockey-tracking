@@ -10,8 +10,10 @@ SEGS = json.load(open('ground_truth/eval_v6_0_segments.json'))['segments']
 IDX = {f['win_frame']: {t['track_id']: t for t in f['tracks']} for f in json.load(open('v5/tracks_cleaned_v5.json'))['frames']}
 ORIGINAL_GT = json.load(open('ground_truth/identity_gt.json'))
 IDENTITY_CORRECTION_FILES = [p for p in [
+    os.environ.get('FHT_IDENTITY_CORRECTIONS', ''),
+    'ground_truth/identity_gt_corrections_ed_5245_josie_20261229.json',
     '/Users/edcortis/fieldhockey/AI/tam_vs_mc_q1_analysis/ed_5245_josie_correction_20261229_215157/identity_gt_corrections_ed_5245_josie_20261229.json',
-] if os.path.isfile(p)]
+] if p and os.path.isfile(p)]
 
 def apply_identity_corrections(gt, paths):
     out = dict(gt)

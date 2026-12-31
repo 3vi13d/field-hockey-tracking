@@ -1,3 +1,4 @@
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__))); import dup3sd_b_config as dcfg
 import pickle, json, math, sys
 from collections import defaultdict, Counter
 import numpy as np
@@ -18,7 +19,7 @@ FPS = 29.97
 READ_CF = 0.80
 READ_STRONG = 0.95
 
-D = pickle.load(open(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_v6_16d_drawn.pkl', 'rb'))
+D = pickle.load(open(dcfg.input_paths(dcfg.load_config(), ROOT, G)['base_drawn'], 'rb'))
 drawn = dict(D['drawn'])
 base = dict(D['drawn'])
 arr = np.load(f'{ROOT}/v6_9/work/boxes.npy')
@@ -110,8 +111,8 @@ for (src, c, nm), fs in evidence.items():
 
 
 # kit per piece, same clustering as the v6.16d lookup gate
-R = np.load(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_bands.npz')['rows']
-m = json.load(open(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_cluster_model.json'))
+R = np.load(dcfg.input_paths(dcfg.load_config(), ROOT, G)['bands'])['rows']
+m = json.load(open(dcfg.input_paths(dcfg.load_config(), ROOT, G)['cluster_model']))
 def team_lab(X, part):
     mu=np.array(part['mu']); sd=np.array(part['sd']); C=np.array(part['centres']); tc=np.array(part['team'])
     ok=~np.isnan(X).any(axis=1)

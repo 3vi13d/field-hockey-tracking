@@ -53,8 +53,8 @@ def visible(fi, tid):
     return True
 
 # kit per v6.19 piece
-R = np.load(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_bands.npz')['rows']
-m = json.load(open(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_cluster_model.json'))
+R = np.load(dcfg.input_paths(dcfg.load_config(), ROOT, G)['bands'])['rows']
+m = json.load(open(dcfg.input_paths(dcfg.load_config(), ROOT, G)['cluster_model']))
 piece_of = D['piece_of']
 pr = defaultdict(list)
 for i, (fi, tid) in enumerate(R[:, :2].astype(int).tolist()):
@@ -82,7 +82,7 @@ kit = PieceKit(pr)
 
 # geometry keyed by tid+frame, then grouped onto this base's pieces
 Grows = json.load(open(f'{ROOT}/v6_6/work/digit_geometry.json'))
-extra_path = f'{ROOT}/digit_geom_missing_20261228_211259/missing_geom_{G}.json'
+extra_path = dcfg.input_paths(dcfg.load_config(), ROOT, G)['extra_digit_geometry']
 extra = json.load(open(extra_path)) if __import__('os').path.exists(extra_path) else {'rows': []}
 by_piece = defaultdict(list)
 for r in list(Grows) + list(extra.get('rows') or []):

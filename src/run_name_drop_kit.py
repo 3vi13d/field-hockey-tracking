@@ -81,8 +81,9 @@ def cache_build_version(code_dir, root):
         h.update(b"ocr_confusion\0")
         h.update(_sha256_file(confusion).encode())
     piece = os.path.join(root, "v6_9", "build_piece_cache.py")
-    h.update(b"build_piece_cache\0")
-    h.update(_sha256_file(piece).encode())
+    if os.path.isfile(piece):
+        h.update(b"build_piece_cache\0")
+        h.update(_sha256_file(piece).encode())
     return h.hexdigest(), builder
 
 
@@ -91,8 +92,10 @@ def baseline_cache_version(root):
     h = hashlib.sha256()
     h.update(b"build_cache\0")
     h.update(_sha256_file(os.path.join(root, "v6_9", "build_cache.py")).encode())
-    h.update(b"build_piece_cache\0")
-    h.update(_sha256_file(os.path.join(root, "v6_9", "build_piece_cache.py")).encode())
+    piece = os.path.join(root, "v6_9", "build_piece_cache.py")
+    if os.path.isfile(piece):
+        h.update(b"build_piece_cache\0")
+        h.update(_sha256_file(piece).encode())
     return h.hexdigest()
 
 

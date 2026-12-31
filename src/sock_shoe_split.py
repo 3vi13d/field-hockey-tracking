@@ -33,8 +33,8 @@ READ_CONF = 0.65
 SPAN_GAP = 20
 MIN_SPAN = 45
 SHOE_FILES = {
-    "dn": "issue36_shoe_features_dn_20261230_204057/dn_shoe.npz",
-    "mc": "issue36_shoe_features_mc_20261230_204057/mc_shoe.npz",
+    "dn": os.environ.get("FHT_SHOE_PATH", "shoe_features/dn_shoe.npz"),
+    "mc": os.environ.get("FHT_SHOE_PATH", "shoe_features/mc_shoe.npz"),
 }
 
 

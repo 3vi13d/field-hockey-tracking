@@ -355,6 +355,8 @@ def mc_corrections(mc_root, drawn_path, tracks_path=None):
     p = os.path.join(mc_root, "v6_5", "score_names.py")
     score_source = os.path.join(os.path.dirname(HERE), "score_names_mc.py")
     if not os.path.isfile(score_source):
+        score_source = os.path.join(os.path.dirname(os.path.dirname(HERE)), "patches", "score_names_mc.py")
+    if not os.path.isfile(score_source):
         raise FileNotFoundError(f"corrected MC scorer missing: {score_source}")
     cwd = os.getcwd()
     os.chdir(mc_root)

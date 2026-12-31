@@ -102,7 +102,7 @@ while True:
             break
         t0 = time.perf_counter()
         r = model.predict(f, imgsz=a.imgsz, conf=a.conf, iou=0.5, classes=classes, device=a.device, verbose=False)[0]
-        B = [[float(v) for v in b] + [float(c)] for b, c in zip(r.boxes.xyxy.numpy(), r.boxes.conf.numpy())]
+        B = [[float(v) for v in b] + [float(c)] for b, c in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy())]
         B = remove_partial_boxes(nms(B, 0.5))
         t_det += time.perf_counter() - t0
 

@@ -1,9 +1,10 @@
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__))); import dup3sd_b_config as dcfg
 import pickle, json, math, sys
 from collections import defaultdict, Counter
 import numpy as np
 
 ROOT = sys.argv[1]; G = sys.argv[2]; OUT = sys.argv[3]
-BASE_DRAWN = sys.argv[4] if len(sys.argv) > 4 else f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_v6_16d_drawn.pkl'
+BASE_DRAWN = sys.argv[4] if len(sys.argv) > 4 else dcfg.input_paths(dcfg.load_config(), ROOT, G)['base_drawn']
 CONF_MIN = 0.30
 IOM_HEAVY = 0.50
 IOU_HEAVY = 0.35
@@ -111,8 +112,8 @@ for (src, c, nm), fs in evidence.items():
 
 
 # kit per piece, same clustering as the v6.16d lookup gate
-R = np.load(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_bands.npz')['rows']
-m = json.load(open(f'{ROOT}/v6_16d_offline_gate_20261228_170548/{G}_cluster_model.json'))
+R = np.load(dcfg.input_paths(dcfg.load_config(), ROOT, G)['bands'])['rows']
+m = json.load(open(dcfg.input_paths(dcfg.load_config(), ROOT, G)['cluster_model']))
 def team_lab(X, part):
     mu=np.array(part['mu']); sd=np.array(part['sd']); C=np.array(part['centres']); tc=np.array(part['team'])
     ok=~np.isnan(X).any(axis=1)

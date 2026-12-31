@@ -216,7 +216,7 @@ def main(argv=None, extract_home_kit=None):
         low_rep = nlc.keep_named(T3, D3, roster_rules=nlc.load_roster_rules(root))
         import one_player_one_box as opob
         hair_rows = None
-        hair_path = os.path.join(root, 'hair_features_20261229_124824', 'dn_hair.npz') if ua.name == 'dn' else os.path.join(root, 'hair_features_20261229_124844', 'mc_hair.npz')
+        hair_path = os.environ.get('FHT_HAIR_PATH') or os.path.join(root, 'hair_features', f'{ua.name}_hair.npz')
         if os.path.exists(hair_path):
             with np.load(hair_path) as hair_file:
                 hair_rows = hair_file['rows']

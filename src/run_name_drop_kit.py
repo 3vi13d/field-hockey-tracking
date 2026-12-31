@@ -138,21 +138,87 @@ def refresh_digit_cache(wg, root, run, code_dir):
         f.write(version + chr(10))
 
 
+
+def _read_counts(reads, tid, frames):
+    from collections import Counter
+    full = Counter()
+    part = Counter()
+    for fi in frames:
+        for txt, cf in reads.get((tid, fi), ()):
+            if cf < 0.6:
+                continue
+            if len(txt) == 2:
+                full[txt] += 1
+            elif len(txt) == 1:
+                part[txt] += 1
+    return full, part
+
+
+def update_piece_cache_from_reads(wg, root, run):
+    """Update the saved piece cache for digit reads that changed, without rescanning every piece."""
+    from collections import Counter
+    saved_piece = os.path.join(root, "v6_9", "work", "piece_cache.pkl")
+    saved_reads_path = os.path.join(root, "v6_9", "work", "digit_reads.pkl")
+    new_reads_path = CACHE_STATE["digit_reads"]
+    with open(saved_piece, "rb") as f:
+        cache = list(pickle.load(f))
+    with open(saved_reads_path, "rb") as f:
+        old_reads = pickle.load(f)
+    with open(new_reads_path, "rb") as f:
+        new_reads = pickle.load(f)
+    with open(os.path.join(run, "v6_8_drawn.pkl"), "rb") as f:
+        pieces = pickle.load(f)["pieces"]
+    changed = set()
+    for key in set(old_reads) | set(new_reads):
+        if old_reads.get(key) != new_reads.get(key):
+            changed.add(key)
+    if len(cache) != len(pieces):
+        saved_argv = sys.argv[:]
+        try:
+            execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
+        finally:
+            sys.argv = saved_argv
+        return os.path.join(run, "piece_cache.pkl")
+    for i, piece in enumerate(pieces):
+        tid = piece["tid"]
+        frames = piece["frames"]
+        touched = [fi for fi in frames if (tid, fi) in changed]
+        if not touched:
+            continue
+        full = Counter(cache[i].get("full") or {})
+        part = Counter(cache[i].get("part") or {})
+        for fi in touched:
+            for txt, cf in old_reads.get((tid, fi), ()):
+                if cf < 0.6:
+                    continue
+                if len(txt) == 2:
+                    full[txt] -= 1
+                elif len(txt) == 1:
+                    part[txt] -= 1
+            for txt, cf in new_reads.get((tid, fi), ()):
+                if cf < 0.6:
+                    continue
+                if len(txt) == 2:
+                    full[txt] += 1
+                elif len(txt) == 1:
+                    part[txt] += 1
+        cache[i] = dict(
+            cache[i],
+            full={k: v for k, v in full.items() if v},
+            part={k: v for k, v in part.items() if v},
+        )
+    out = os.path.join(run, "piece_cache.pkl")
+    wg.dump_pickle(cache, out, protocol=pickle.HIGHEST_PROTOCOL)
+    return out
+
+
 def refresh_carry_cache(wg, root, run):
     """Reuse the saved carry cache and recompute pieces handled by the name-drop stage."""
     from collections import Counter
 
     saved = os.path.join(root, "v6_9", "work", "piece_cache.pkl")
     if CACHE_STATE["rebuild_piece"]:
-        saved_argv = sys.argv[:]
-        try:
-            execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
-        finally:
-            sys.argv = saved_argv
-        rebuilt_piece = os.path.join(run, "piece_cache.pkl")
-        if not os.path.isfile(rebuilt_piece):
-            raise FileNotFoundError("piece cache rebuild did not write " + rebuilt_piece)
-        saved = rebuilt_piece
+        saved = update_piece_cache_from_reads(wg, root, run)
     if not os.path.exists(saved):
         execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
         return

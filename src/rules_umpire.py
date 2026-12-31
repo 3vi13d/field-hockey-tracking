@@ -216,7 +216,12 @@ def main(argv=None, extract_home_kit=None):
         import named_low_confidence as nlc
         low_rep = nlc.keep_named(T3, D3, roster_rules=nlc.load_roster_rules(root))
         import one_player_one_box as opob
-        opob_rep = opob.resolve(T3, D3)
+        hair_rows = None
+        hair_path = os.path.join(root, 'hair_features_20261229_124824', 'dn_hair.npz') if ua.name == 'dn' else os.path.join(root, 'hair_features_20261229_124844', 'mc_hair.npz')
+        if os.path.exists(hair_path):
+            with np.load(hair_path) as hair_file:
+                hair_rows = hair_file['rows']
+        opob_rep = opob.resolve(T3, D3, bands=away_rows, hair=hair_rows)
         with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
             f.write(json.dumps(T3))
         wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)

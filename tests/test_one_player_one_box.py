@@ -114,3 +114,86 @@ class OnePlayerOneBoxTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def named(num):
+    return dict(roster_confirmed=True, roster_profile=dict(jersey_number=str(num), player_name="x", team="A"))
+
+
+class PlayerDuplicateTest(unittest.TestCase):
+    def resolve(self, frames, bands, hair=None):
+        import one_player_one_box as opob
+        T = dict(frames=frames)
+        report = opob.resolve(T, dict(drawn={}), bands=bands, hair=hair)
+        return T, report
+
+    def _bands(self, frames, tid, shirt, sock):
+        rows = []
+        for fr in frames:
+            fi = fr["win_frame"]
+            rows.append([fi, tid, 0, 0, shirt[0], shirt[1], shirt[2], shirt[0], shirt[1], shirt[2], sock[0], sock[1], sock[2]])
+        return rows
+
+    def test_new_unnamed_duplicate_on_named_player_is_removed_and_name_stays(self):
+        frames = []
+        # Established named player, then a new overlapping track that later takes the name.
+        for fi in range(1493, 1568):
+            frames.append(dict(win_frame=fi, tracks=[
+                box(706, 530, 384, 50, 132, "A", conf=0.75, **named(3)),
+            ]))
+        for fi in range(1568, 1595):
+            frames.append(dict(win_frame=fi, tracks=[
+                box(706, 530, 384, 50, 132, "A", conf=0.71, **named(3)),
+                box(754, 518, 394, 36, 122, "A", conf=0.47),
+            ]))
+        for fi in range(1595, 1614):
+            frames.append(dict(win_frame=fi, tracks=[
+                box(754, 515, 407, 46, 120, "A", conf=0.62, **named(3)),
+            ]))
+        for fi in range(1614, 1653):
+            if fi in range(1628, 1631) or fi in range(1635, 1643):
+                frames.append(dict(win_frame=fi, tracks=[
+                    box(754, 512, 418, 40, 114, "A", conf=0.60, **named(3)),
+                ]))
+                continue
+            frames.append(dict(win_frame=fi, tracks=[
+                box(754, 512, 418, 40, 114, "A", conf=0.60, **named(3)),
+                box(706, 526, 404, 44, 132, "A", conf=0.55),
+            ]))
+        bands = self._bands(frames, 706, (120, 8, 0), (114, 2, -12)) + self._bands(frames, 754, (118, 7, -2), (112, 3, -14))
+        hair = []
+        for fr in frames:
+            fi = fr["win_frame"]
+            for tid in (706, 754):
+                hair.append([fi, tid, 40, 8, 6, 0.4, 0.5, 50])
+        T, _ = self.resolve(frames, bands, hair)
+        by_frame = {fr["win_frame"]: {t["track_id"]: t for t in fr["tracks"]} for fr in T["frames"]}
+        for fi in range(1568, 1595):
+            self.assertTrue(drawn(by_frame[fi][706]), fi)
+            self.assertFalse(drawn(by_frame[fi][754]), fi)
+            self.assertEqual(by_frame[fi][706]["roster_profile"]["jersey_number"], "3")
+        for fi in list(range(1614, 1628)) + list(range(1643, 1653)):
+            self.assertTrue(drawn(by_frame[fi][754]), fi)
+            self.assertFalse(drawn(by_frame[fi][706]), fi)
+            self.assertEqual(by_frame[fi][754]["roster_profile"]["jersey_number"], "3")
+
+    def test_set_piece_unnamed_overlap_is_kept_when_neither_track_is_new(self):
+        frames = []
+        for fi in range(20489, 20783):
+            frames.append(dict(win_frame=fi, tracks=[
+                box(2559, 300, 180, 52, 172, "A", conf=0.6),
+                box(797, 500, 180, 60, 186, "A", conf=0.7, **named(20)),
+            ]))
+        for i, fi in enumerate(range(20783, 20827)):
+            frames.append(dict(win_frame=fi, tracks=[
+                box(2559, 300 + i, 180, 52, 172, "A", conf=0.38),
+                box(797, 318 + i, 184, 60, 186, "A", conf=0.66, **named(20)),
+            ]))
+        bands = self._bands(frames, 2559, (100, 10, -12), (60, 6, -6)) + self._bands(frames, 797, (102, 10, -10), (55, 8, -8))
+        T, _ = self.resolve(frames, bands, None)
+        for fr in T["frames"]:
+            if fr["win_frame"] < 20783:
+                continue
+            by = {t["track_id"]: t for t in fr["tracks"]}
+            self.assertTrue(drawn(by[2559]), fr["win_frame"])
+            self.assertTrue(drawn(by[797]), fr["win_frame"])

@@ -62,7 +62,7 @@ def _offset_span(samples):
     return ((max(xs) - min(xs)) ** 2 + (max(ys) - min(ys)) ** 2) ** 0.5
 
 
-def resolve(T, D=None):
+def resolve(T, D=None, bands=None, hair=None):
     life = _life(T)
     # Collect same-label umpire overlaps.
     pair_frames = defaultdict(list)
@@ -99,4 +99,150 @@ def resolve(T, D=None):
             drop["dup_box_suppressed_by"] = keep["track_id"]
             drop["one_player_one_box"] = "same_umpire_label"
             suppressed.append(dict(frame=fr["win_frame"], dropped=drop["track_id"], kept=keep["track_id"]))
+    _resolve_players(T, life, _index_rows(bands), _index_rows(hair), suppressed)
     return dict(suppressed_frames=len(suppressed), suppressed=suppressed)
+
+
+def _index_rows(rows):
+    idx = {}
+    if rows is None:
+        return idx
+    for r in rows:
+        idx[(int(r[0]), int(r[1]))] = r
+    return idx
+
+
+def _dist(idx, fi, a, b, sl):
+    ra, rb = idx.get((fi, a)), idx.get((fi, b))
+    if ra is None or rb is None:
+        return None
+    va = [float(x) for x in ra[sl]]
+    vb = [float(x) for x in rb[sl]]
+    if any(x != x for x in va + vb):
+        return None
+    return sum((x - y) ** 2 for x, y in zip(va, vb)) ** 0.5
+
+
+def _number(t):
+    if not t.get("roster_confirmed"):
+        return None
+    rp = t.get("roster_profile") or {}
+    n = rp.get("jersey_number")
+    return None if n is None else str(n)
+
+
+def _median(vals):
+    vals = sorted(v for v in vals if v is not None)
+    if not vals:
+        return None
+    return vals[len(vals) // 2]
+
+
+def _appearance_matches(bands, hair, frames, a, b):
+    shirts, socks, hairs = [], [], []
+    for fi in frames:
+        shirts.append(_dist(bands, fi, a, b, slice(4, 10)))
+        socks.append(_dist(bands, fi, a, b, slice(10, 13)))
+        hairs.append(_dist(hair, fi, a, b, slice(2, 8)))
+    shirt, sock, hr = _median(shirts), _median(socks), _median(hairs)
+    if shirt is None or sock is None:
+        return False
+    if shirt > 35 or sock > 40:
+        return False
+    if hr is not None and hr > 30:
+        return False
+    return True
+
+
+def _windows(fis):
+    fis = sorted(fis)
+    wins, start = [], 0
+    for i in range(1, len(fis) + 1):
+        if i == len(fis) or fis[i] - fis[i - 1] > 3:
+            wins.append(fis[start:i])
+            start = i
+    return wins
+
+
+def _resolve_players(T, life, bands, hair, suppressed):
+    if not bands:
+        return
+    first = {}
+    frames_of = defaultdict(list)
+    for fr in T["frames"]:
+        fi = fr["win_frame"]
+        for t in fr["tracks"]:
+            if _drawn(t):
+                first.setdefault(t["track_id"], fi)
+                frames_of[t["track_id"]].append(fi)
+    pair = defaultdict(list)
+    by_frame = {}
+    for fr in T["frames"]:
+        fi = fr["win_frame"]
+        by_frame[fi] = {t["track_id"]: t for t in fr["tracks"]}
+        ts = [t for t in fr["tracks"] if _drawn(t) and t.get("team") in ("A", "B")]
+        for i in range(len(ts)):
+            for j in range(i + 1, len(ts)):
+                a, b = ts[i], ts[j]
+                if a.get("team") != b.get("team"):
+                    continue
+                if _iom(a["bbox"], b["bbox"]) < 0.20:
+                    continue
+                pair[tuple(sorted((a["track_id"], b["track_id"])))].append(fi)
+
+    qualified = set()
+    qualified_offset = {}
+    for (a, b), fis in pair.items():
+        for w in _windows(fis):
+            if len(w) < 8:
+                continue
+            offs = []
+            for fi in w:
+                ta, tb = by_frame[fi][a], by_frame[fi][b]
+                ca, cb = _centre(ta["bbox"]), _centre(tb["bbox"])
+                scale = (ca[2] + cb[2]) / 2.0
+                offs.append(((ca[0] - cb[0]) / scale, (ca[1] - cb[1]) / scale))
+            if _offset_span(offs) > 0.20:
+                continue
+            if not _appearance_matches(bands, hair, w, a, b):
+                continue
+            birth_a, birth_b = first.get(a), first.get(b)
+            new_a = birth_a is not None and birth_b is not None and birth_a >= w[0] - 2 and birth_b < w[0] - 5
+            new_b = birth_a is not None and birth_b is not None and birth_b >= w[0] - 2 and birth_a < w[0] - 5
+            if not (new_a or new_b):
+                continue
+            named_split = 0
+            for fi in w:
+                na, nb = _number(by_frame[fi][a]), _number(by_frame[fi][b])
+                if (na is None) != (nb is None):
+                    named_split += 1
+            if named_split < max(1, int(0.6 * len(w))):
+                continue
+            qualified.add((a, b))
+            qualified_offset[(a, b)] = (
+                sorted(o[0] for o in offs)[len(offs) // 2],
+                sorted(o[1] for o in offs)[len(offs) // 2],
+            )
+
+    for a, b in qualified:
+        for fi in pair[(a, b)]:
+            ta, tb = by_frame[fi].get(a), by_frame[fi].get(b)
+            if not ta or not tb or not _drawn(ta) or not _drawn(tb):
+                continue
+            na, nb = _number(ta), _number(tb)
+            if (na is None) == (nb is None):
+                continue
+            keep, drop = (ta, tb) if na is not None else (tb, ta)
+            # Only continue while this overlap still looks like the same player.
+            ca, cb = _centre(ta["bbox"]), _centre(tb["bbox"])
+            scale = (ca[2] + cb[2]) / 2.0
+            off = ((ca[0] - cb[0]) / scale, (ca[1] - cb[1]) / scale)
+            ref = qualified_offset.get((a, b))
+            if ref is None:
+                continue
+            if ((off[0] - ref[0]) ** 2 + (off[1] - ref[1]) ** 2) ** 0.5 > 0.25:
+                continue
+            drop["conf"] = 0.0
+            drop["dup_box_suppressed_by"] = keep["track_id"]
+            drop["one_player_one_box"] = "new_track_same_player"
+            suppressed.append(dict(frame=fi, dropped=drop["track_id"], kept=keep["track_id"]))

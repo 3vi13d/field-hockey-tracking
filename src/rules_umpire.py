@@ -191,7 +191,6 @@ def main(argv=None, extract_home_kit=None):
         wg.dump_pickle(lookup, os.path.join(rdir, f'{ra.name}_lookup.pkl'))
         wg.dump_json(rep, os.path.join(rdir, 'rules_report.json'), indent=1)
         wg.dump_json(crep, os.path.join(rdir, 'name_conservation.json'), indent=1)
-        wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
         wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
         if restored is not None:
             wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
@@ -222,6 +221,10 @@ def main(argv=None, extract_home_kit=None):
             with np.load(hair_path) as hair_file:
                 hair_rows = hair_file['rows']
         opob_rep = opob.resolve(T3, D3, bands=away_rows, hair=hair_rows)
+        import sock_shoe_split as sss
+        split_rep = sss.apply(root, ua.name, T3, D3, bands)
+        wg.dump_json(split_rep, os.path.join(udir, 'sock_shoe_split.json'), indent=1)
+        wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
         with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
             f.write(json.dumps(T3))
         wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)

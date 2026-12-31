@@ -204,6 +204,190 @@ def badge(img, text, x, y, col):
                 (0, 0, 0) if lum > 140 else (255, 255, 255), 1, cv2.LINE_AA)
 
 
+_BADGE_SIZES = {}
+
+
+def _badge_size(text):
+    s = _BADGE_SIZES.get(text)
+    if s is None:
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        s = _BADGE_SIZES[text] = (tw, th)
+    return s
+
+
+def _label_rect(text, x, y):
+    tw, th = _badge_size(text)
+    y0 = max(0, y - th - 6)
+    return (x, y0, x + tw + 6, y0 + th + 6)
+
+
+def _overlaps(a, b, pad=2):
+    return min(a[2], b[2]) + pad > max(a[0], b[0]) and min(a[3], b[3]) + pad > max(a[1], b[1])
+
+
+def radar_rect(img):
+    """Area of the bottom-right radar inset, or None when the frame is too small to hold it."""
+    h_img, w_img = img.shape[:2]
+    w = 400 + 2 * 14
+    h = 240 + 26 + 10
+    if w_img < 1280 or h_img < 720:
+        return None
+    x0, y0 = w_img - w - 16, h_img - h - 16
+    return (x0, y0, x0 + w, y0 + h)
+
+
+def place_labels(img, items, ball=None):
+    """Choose a spot for every label so no label is covered by another label, the ball ring or the radar.
+
+    Returns [(text, x, y, col, moved)] where (x, y) is the badge anchor (same meaning as badge()).
+    Labels keep their default spot above their box when it is free. A label that would be covered moves
+    to the nearest free spot, preferring straight up, then sideways, then below its box. A label that
+    runs past the left or right edge is pulled back inside the frame.
+    """
+    H, W = img.shape[:2]
+    radar = radar_rect(img)
+    fixed = []
+    if radar is not None:
+        fixed.append(radar)
+    if ball is not None:
+        bx, by = int(round(ball[0])), int(round(ball[1]))
+        fixed.append((bx - 17, by - 17, bx + 17, by + 17))
+
+    n = len(items)
+    sizes = [_badge_size(t) for _, t, _ in items]
+    defaults = []
+    anchors = []
+    for k, ((x1, y1, x2, y2), text, col) in enumerate(items):
+        tw, th = sizes[k]
+        lw = tw + 6
+        ax = x1
+        if ax + lw > W:
+            ax = W - lw
+        if ax < 0:
+            ax = 0
+        anchors.append(ax)
+        y0 = max(0, y1 - th - 6)
+        defaults.append((ax, y0, ax + lw, y0 + th + 6))
+
+    def rect_at(k, cx, cy):
+        tw, th = sizes[k]
+        y0 = max(0, cy - th - 6)
+        return (cx, y0, cx + tw + 6, y0 + th + 6)
+
+    placed = []  # rects already taken
+    result = [None] * n
+    pending = set(range(n))
+
+    def clash(rect, others, pad):
+        x0, y0, x1, y1 = rect
+        for ox0, oy0, ox1, oy1 in others:
+            if (x1 if x1 < ox1 else ox1) + pad > (x0 if x0 > ox0 else ox0) and \
+               (y1 if y1 < oy1 else oy1) + pad > (y0 if y0 > oy0 else oy0):
+                return True
+        return False
+
+    # First pass: keep labels that are free.
+    for k in range(n):
+        (x1, y1, x2, y2), text, col = items[k]
+        rect = defaults[k]
+        if rect[1] < 0 or rect[3] > H or clash(rect, fixed, 2):
+            continue
+        busy = False
+        for j in range(n):
+            if j != k and clash(rect, (defaults[j],), 2):
+                busy = True
+                break
+        if not busy:
+            placed.append(rect)
+            result[k] = (text, anchors[k], y1, col, anchors[k] != x1)
+            pending.discard(k)
+
+    for k in range(n):
+        if k not in pending:
+            continue
+        (bx1, by1, bx2, by2), text, col = items[k]
+        tw, th = sizes[k]
+        lh = th + 6
+        lw = tw + 6
+        ax = anchors[k]
+        step_y = lh + 2
+        reserved = [defaults[j] for j in pending if j != k]
+        chosen = None
+        best = None
+        cands = [(ax, by1)]
+        for s_ in range(1, 16):
+            cands.append((ax, by1 - s_ * step_y))
+        for s_ in range(1, 14):
+            dx = s_ * 24
+            for cx in (ax + dx, ax - dx):
+                cands.append((cx, by1))
+                cands.append((cx, by1 - step_y))
+                cands.append((cx, by1 - 2 * step_y))
+        if radar is not None:
+            cands.append((radar[0] - lw - 3, by1))
+            cands.append((ax, radar[1] - 3))
+            cands.append((radar[0] - lw - 3, radar[1] - 3))
+        cands.append((ax, by2 + lh + 2))
+        cands.append((ax, by1 + lh + 8))
+        for s_ in range(1, 6):
+            cands.append((ax, by2 + lh + 2 + s_ * step_y))
+        for cx, cy in cands:
+            if cx + lw > W:
+                cx = W - lw
+            elif cx < 0:
+                cx = 0
+            y0 = cy - th - 6
+            if y0 < 0:
+                y0 = 0
+            rect = (cx, y0, cx + lw, y0 + lh)
+            if cx < 0 or cx + lw > W or y0 + lh > H:
+                continue
+            if clash(rect, fixed, 2) or clash(rect, placed, 2) or clash(rect, reserved, 2):
+                cost = 0
+                if clash(rect, fixed, 0):
+                    cost += 1000
+                if clash(rect, placed, 0):
+                    cost += 10
+                if best is None or cost < best[0]:
+                    best = (cost, cx, cy, rect)
+                continue
+            chosen = (cx, cy, rect)
+            break
+        if chosen is None:
+            if best is not None:
+                chosen = (best[1], best[2], best[3])
+            else:
+                chosen = (ax, by1, defaults[k])
+        placed.append(chosen[2])
+        result[k] = (text, chosen[0], chosen[1], col, (chosen[0], chosen[1]) != (bx1, by1))
+        pending.discard(k)
+    return result
+
+
+_LAST_LABEL_SPOTS = []
+
+
+def draw_player_overlays(img, items, ball=None):
+    """Draw boxes, then every player label (moved apart when labels, the ball ring or the radar would cover it), then the ball marker last."""
+    for (x1, y1, x2, y2), text, col in items:
+        cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+    global _LAST_LABEL_SPOTS
+    spots = place_labels(img, items, ball)
+    _LAST_LABEL_SPOTS = spots
+    for ((x1, y1, x2, y2), text, col), (t, lx, ly, c, moved) in zip(items, spots):
+        if moved:
+            rect = _label_rect(t, lx, ly)
+            ax = min(max(x1, rect[0]), rect[2])
+            ay = rect[3] if rect[3] <= y1 else rect[1]
+            cv2.line(img, (x1, y1), (ax, ay), col, 1, cv2.LINE_AA)
+        badge(img, t, lx, ly, c)
+    if ball is not None:
+        x, y = int(round(ball[0])), int(round(ball[1]))
+        cv2.circle(img, (x, y), 13, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.circle(img, (x, y), 13, (0, 255, 255), 2, cv2.LINE_AA)
+        cv2.circle(img, (x, y), 3, (0, 255, 255), -1, cv2.LINE_AA)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", required=True)
@@ -227,6 +411,7 @@ def main():
     ap.add_argument("--max_trail_speed", type=float, default=85.0, help="max ball speed (px/frame) fallback to connect trail segments")
     ap.add_argument("--max_trail_speed_yd", type=float, default=55.0, help="max ball speed (yd/s) when homography is provided")
     safe_output.add_cli_args(ap)
+    ap.add_argument("--label-layout", default=None, help="write label positions to this JSON file (default: <out>.labels.json)")
     a = ap.parse_args()
     safe_output.configure_cli(a, [getattr(a, 'out', None)])
 
@@ -264,6 +449,8 @@ def main():
 
     hist = collections.deque(maxlen=13)
     i = 0; npl = []; bdet = 0; nfr = 0
+    label_layout = {}
+    layout_size = None
     while True:
         ok, f = cap.read()
         if not ok:
@@ -295,6 +482,7 @@ def main():
             rows = tracks.get(i, [])
             players = [(j, t) for j, t in enumerate(rows) if t.get("conf", 1) >= a.min_conf]
             npl.append(len(players))
+            items = []
             for j, t in players:
                 if team_rows is not None and i in team_rows and j < len(team_rows[i]):
                     team = team_rows[i][j]
@@ -302,15 +490,16 @@ def main():
                     team = t.get("team", "B")
                 col = TEAMCOL.get(team, (245, 245, 245))
                 x1, y1, x2, y2 = [int(round(v)) for v in t["bbox"]]
-                cv2.rectangle(img, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
                 prof = resolve_track_profile(t, team, profiles_map)
-                badge(img, format_badge_text(team, t["track_id"], profile=prof, show_team_suffix=(profiles_map is not None), umpire_label=t.get("umpire_label")), x1, y1, col)
+                items.append(((x1, y1, x2, y2), format_badge_text(team, t["track_id"], profile=prof, show_team_suffix=(profiles_map is not None), umpire_label=t.get("umpire_label")), col))
             if b:
                 bdet += 1
-                x, y = int(round(b["ball"][0])), int(round(b["ball"][1]))
-                cv2.circle(img, (x, y), 13, (0, 0, 0), 4, cv2.LINE_AA)
-                cv2.circle(img, (x, y), 13, (0, 255, 255), 2, cv2.LINE_AA)
-                cv2.circle(img, (x, y), 3, (0, 255, 255), -1, cv2.LINE_AA)
+            draw_player_overlays(img, items, b["ball"] if b else None)
+            layout_size = [w_img, h_img]
+            label_layout[str(i)] = [
+                [players[k][1]["track_id"], *_label_rect(sp[0], sp[1], sp[2]), sp[0]]
+                for k, sp in enumerate(_LAST_LABEL_SPOTS)
+            ]
             hud = f"{a.title} | Players: {len(players)}" + (f" | Ball: {'detected' if b else '--'}" if a.ball else "")
             (tw, th), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 1)
             ov = img.copy(); cv2.rectangle(ov, (8, 8), (8 + tw + 16, 8 + th + 14), (0, 0, 0), -1)
@@ -326,6 +515,10 @@ def main():
             ff.stdin.write(out_frame.tobytes())
         i += 1
     ff.stdin.close(); ff.wait(); cap.release()
+    if a.label_layout != "none":
+        layout_path = a.label_layout or (a.out + ".labels.json")
+        with safe_output.cli_open(layout_path, "w") as lf:
+            json.dump(dict(version=1, source_size=layout_size, frames=label_layout), lf, separators=(",", ":"))
     stats = dict(frames=nfr, avg_players=round(float(np.mean(npl)), 2) if npl else 0.0)
     if a.ball:
         stats.update(ball_detected_frames=bdet, ball_rate_pct=round(100 * bdet / max(1, nfr), 1))

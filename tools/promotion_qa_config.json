@@ -1,0 +1,125 @@
+{
+ "about": "Required for every promotion. Approved by the owner at 7:49 PM PT 29 Dec 2026.",
+ "qa_gate": "promotion_qa_label_layout_20261229_211442/pre_delivery/pre_delivery_qa_gate_v8.py",
+ "required": {
+  "game_b": {
+   "cases": [
+    "game_b_0003_t5_p3_3",
+    "game_b_0003_t6_p4_4",
+    "game_b_0020_p13_p14_swap",
+    "game_b_0027_t725_game_b_not_team_a",
+    "game_b_0044_p2_carry_over",
+    "game_b_0050_p14_carry_over",
+    "game_b_0050_t27_umpire_not_player",
+    "game_b_0147_t106_umpire_not_player",
+    "game_b_0435_gk_tag_wrong_player",
+    "game_b_0435_t292_umpire_not_player",
+    "game_b_0506_two_gk_same_end",
+    "game_b_0506_t315_coach_not_player",
+    "game_b_0510_gk_tag_on_328",
+    "game_b_single_digit_t1763_never_1",
+    "game_b_single_digit_2_p2",
+    "game_b_single_digit_2_p2_confusion",
+    "game_b_single_digit_3_p3",
+    "game_b_single_digit_3_p3_confusion",
+    "game_b_single_digit_4_p4",
+    "game_b_single_digit_4_p4_confusion",
+    "game_b_single_digit_t543_never_7",
+    "game_b_single_digit_9_p9",
+    "game_b_single_digit_9_p9_confusion",
+    "game_b_single_digit_not_on_11",
+    "game_b_single_digit_not_on_13",
+    "game_b_single_digit_not_on_14",
+    "game_b_single_digit_not_on_20",
+    "game_b_single_digit_not_on_21",
+    "game_b_single_digit_not_on_22",
+    "game_b_single_digit_not_on_24",
+    "game_b_single_digit_t84_seg_056_058_switch",
+    "game_b_0006_t6_p4_4_stays_named",
+    "game_b_0023_t5_p3_3_stays_named",
+    "game_b_0026_p13_p3_crossing",
+    "game_b_0218_t133_game_b_not_team_a",
+    "game_b_0051_t58_game_b_not_team_a",
+    "game_b_0218_t1004_team_a_stays_team_a"
+   ]
+  },
+  "game_a": {
+   "cases": [
+    "game_a_single_digit_2_p2_confusion",
+    "game_a_single_digit_4_p4",
+    "game_a_single_digit_4_p4_confusion",
+    "game_a_single_digit_5_p5",
+    "game_a_single_digit_5_p5_confusion",
+    "game_a_single_digit_8_p8",
+    "game_a_single_digit_8_p8_confusion",
+    "game_a_single_digit_not_on_11",
+    "game_a_single_digit_not_on_13",
+    "game_a_single_digit_not_on_14",
+    "game_a_single_digit_not_on_20",
+    "game_a_single_digit_not_on_21",
+    "game_a_single_digit_not_on_22"
+   ],
+   "corrections": [
+    "owner_p4_13_early",
+    "owner_1168_14",
+    "owner_5_f14",
+    "owner_61_13",
+    "owner_68_p20",
+    "owner_71_named",
+    "owner_1215_5095",
+    "owner_5245_p22_22",
+    "owner_5245_1215",
+    "owner_67_f1918_correct",
+    "owner_67_f2068_correct",
+    "owner_67_f2338_correct",
+    "owner_f2068_adjacent_not_21",
+    "owner_double21_1143_clash",
+    "reg_f2068_at_most_one_21",
+    "reg_double21_clash_once_per_frame",
+    "owner_1143_later_13",
+    "reg_v61_split_1143"
+   ]
+  }
+ },
+ "preexisting_qa_failures": {
+  "game_b": [
+   "keeper_missing_near_goal",
+   "static_turf_mark_locks",
+   "umpire_player_flips"
+  ],
+  "game_a": [
+   "keeper_missing_near_goal",
+   "propagated_name_conflict"
+  ]
+ },
+ "preexisting_note": "Pre-delivery QA failures already present on the d5ab556 promoted films. They remain recorded in the pre-delivery report; any other failure blocks promotion.",
+ "score_floors": {
+  "scorer_version": "unnamed_is_miss_v2",
+  "note": "Promotion floors use separate precision and corrected coverage. Precision: correct names among drawn scorable names. Coverage: correct names among those names plus unnamed segments where a name was expected. Future promotions must not lower coverage.",
+  "game_b": {
+   "precision": null,
+   "coverage": {
+    "numerator": 33,
+    "denominator": 73
+   }
+  },
+  "game_a": {
+   "precision": {
+    "minimum_pct": 90
+   },
+   "coverage": {
+    "numerator": 73,
+    "denominator": 127
+   }
+  },
+  "game_a_corrections": {
+   "total": 18,
+   "minimum_passed": 13
+  },
+  "game_b_label_correction": "seg_042_045_p2_split_labels_20261229_215140/eval_v6_0_segment_label_corrections_seg_042_045_p2_20261229.json",
+  "game_a_identity_gt_correction": "owner_5245_p13_correction_20261229_215157/identity_gt_corrections_ed_5245_p13_20261229.json"
+ },
+ "single_digit_cases": {
+  "game_b": "stage_cases/game_b.json"
+ }
+}

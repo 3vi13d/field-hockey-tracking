@@ -3,39 +3,186 @@
 Usage: rules_umpire.py RULES_ARGS --umpire UMPIRE_ARGS
 The umpire output goes to the umpire subfolder and is the same as running rules_layer.py and then
 umpire_kit.py. The rules subfolder keeps the rules lookup and report. The umpire samples are decoded
-while the rules layer runs.
+while the rules layer runs. Name conservation runs on the dup3sd_b names first. With --ball BALL.json the ball
+round-trip filter also runs on the finished tracks and writes ball_round_trip.json into the umpire subfolder. Adding
+--ball-candidates LOWCANDS.json runs the full ball-plausibility layer instead and writes ball_plausibility.json.
 """
 import gc
 import json
+import numpy as np
 import os
 import pickle
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kit_team_restore as ktr
+import team_kit_seed as tks
+import name_conservation as nc
+import rescue_role_prior as rrp
 import rules_layer as rl
 import umpire_kit as uk
+import drawn_names_to_tracks as dnt
 
 
-def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
+def umpire_groups(T):
+    """The umpire boxes of each track, in the same track order as uk.group_tracks."""
+    groups = {}
+    for f in T['frames']:
+        fi = f['win_frame']
+        for t in f['tracks']:
+            if t.get('team') == 'umpire':
+                groups.setdefault(t['track_id'], []).append((fi, t))
+    seen = Counter(v[0][0] for v in groups.values())
+    tied = {tid for tid, v in groups.items() if seen[v[0][0]] > 1}
+    if not tied:
+        return groups
+    # Ties keep the order in which tracks first appear.
+    first = {}
+    for f in T['frames']:
+        for t in f['tracks']:
+            tid = t['track_id']
+            if tid in tied:
+                tied.remove(tid)
+                first[tid] = len(first)
+        if not tied:
+            break
+    return {tid: groups[tid] for tid in sorted(groups, key=lambda k: first.get(k, -1))}
+
+
+def kit_seed_report(ra, ua, T, root):
+    """Fixture seed for the team kits, confirmed or overridden by this game's opening clusters."""
+    cfg = json.load(open(ua.game_config)) if getattr(ua, 'game_config', None) else {}
+    model = json.load(open(ra.model)) if getattr(ra, 'model', None) else {}
+    fixture, fixture_file = tks.load_fixture(cfg, getattr(ua, 'game_config', None), root)
+    rep = tks.seed_and_confirm(fixture, model.get('report', model))
+    rep['fixture_file'] = fixture_file
+    bands = cfg.get('bands')
+    if bands and os.path.exists(bands):
+        bad = tks.white_pink_on_a(T, np.load(bands)['rows'])
+        rep['white_shirt_pink_socks_team_a'] = dict(boxes=len(bad), tracks=sorted({t for _, t in bad}))
+    return rep
+
+
+def main(argv=None, extract_home_kit=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    home_cache_path = None
+    if '--home-kit-cache' in argv:
+        i = argv.index('--home-kit-cache')
+        if i + 1 >= len(argv):
+            raise ValueError('--home-kit-cache requires a file')
+        home_cache_path = argv[i + 1]
+        del argv[i:i + 2]
+    kit_lookup = None
+    seed_report = '--kit-seed-report' in argv
+    if seed_report:
+        argv.remove('--kit-seed-report')
+    if '--kit-restore' in argv:
+        i = argv.index('--kit-restore')
+        kit_lookup = argv[i + 1]
+        del argv[i:i + 2]
+    ball_path = None
+    if '--ball' in argv:
+        i = argv.index('--ball')
+        ball_path = argv[i + 1]
+        del argv[i:i + 2]
+    cands_path = None
+    if '--ball-candidates' in argv:
+        i = argv.index('--ball-candidates')
+        cands_path = argv[i + 1]
+        del argv[i:i + 2]
     cut = argv.index('--umpire')
     ra = rl.parse(argv[:cut])
     root = os.path.abspath(ra.root)
     sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), root]
     import safe_output as wg
     ua = uk.parse(['--tracks', ra.tracks, '--drawn', ra.drawn, *argv[cut + 1:]])
+    import home_kit_cache as hkc
+    stored_home = None
+    if extract_home_kit is None:
+        cache_path = hkc.resolve(root, home_cache_path, [getattr(ua, 'game_config', None), getattr(ra, 'game_config', None)])
+        stored_home = hkc.Stored(cache_path)
+    ball_pool = None
+    if ball_path:
+        # Read the ball inputs while the rules and umpire layers run.
+        def _load_ball():
+            with open(ball_path) as f:
+                ball = json.load(f)
+            low = None
+            if cands_path:
+                with open(cands_path) as f:
+                    low = json.load(f)['frames']
+            z = np.load(ra.homography)
+            return ball, low, z
+        ball_pool = ThreadPoolExecutor(1)
+        ball_loading = ball_pool.submit(_load_ball)
     gc_on = gc.isenabled()
     gc.disable()
     try:
-        T = json.load(open(ra.tracks))
-        D = pickle.load(open(ra.drawn, 'rb'))
+        with ThreadPoolExecutor(2) as loader:
+            # Read the conservation inputs while the tracks load.
+            loading = loader.submit(nc.load_chain, root, ra.drawn, ra.homography)
+            extra_loading = loader.submit(rrp.load_extra, root, ra.drawn, ra.homography, shared_homography=ball_pool is not None)
+            T = json.load(open(ra.tracks))
+            D = pickle.load(open(ra.drawn, 'rb'))
+            D_base = D
+            loaded = loading.result()
+            rrp_extra = extra_loading.result()
         with ThreadPoolExecutor(1) as pool:
             # The rules layer rarely moves the existing umpire boxes, so decode them ahead of time.
-            req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(uk.group_tracks(T)).items()}
+            req = {f: [(tid, list(bb)) for tid, bb in v] for f, v in uk.existing_requests(umpire_groups(T)).items()}
             early = (req, pool.submit(uk.read_frames, ua.video, req)) if req else None
+            nc_ctx = {}
+            D, crep = nc.apply_from_chain(root, ra.drawn, D, T, ra.homography, loaded, ctx=nc_ctx,
+                                          frame_size=nc.pipeline_frame_size(ra, ua, T))
             D2, T2, lookup, rep = rl.compute(ra, T, D)
             D3, T3, urep = uk.compute(ua, T2, D2, early)
+        restored = ktr.restore(T3, D3, pickle.load(open(kit_lookup, 'rb'))) if kit_lookup else None
+        import home_kit_hue as hkh
+        video, bands = getattr(ua, 'video', None), getattr(ua, 'bands', None)
+        jersey_cache = {}
+        capture = {}
+        if extract_home_kit is not None:
+            extraction_before = hkc.extraction_start(video, bands)
+            home_restored = hkh.restore_home_kit(T3, video, bands, jersey_cache=jersey_cache, capture=capture)
+        else:
+            stored_home.validate(video, bands, ua.name)
+            home_restored = hkh.restore_home_kit(T3, video, bands, stored=stored_home)
+        import umpire_labels
+        umpire_labels.assign_umpire_labels(T3, ra.homography)
+        seed = kit_seed_report(ra, ua, T3, root) if seed_report else None
+        if ball_pool is not None:
+            # The ball loader already opened this game's homography.
+            z_shared = ball_loading.result()[2]
+            if 'H_img_to_pitch_yd' in z_shared.files:
+                shared_H = np.array(z_shared['H_img_to_pitch_yd'], copy=True)
+                rrp_extra['H'] = shared_H
+        shared_tracks = {}
+        if extract_home_kit is not None:
+            reads = hkh.read_restored_jerseys(T3, video, home_restored, jersey_cache=jersey_cache)
+            extract_home_kit(hkc.finish(T3, video, bands, ua.name, home_restored, capture, reads, extraction_before))
+            return None
+        if home_restored:
+            extra_reads = stored_home.jersey_reads(T3, home_restored)
+            if extra_reads:
+                merged = dict(rrp_extra.get('raw_reads') or {})
+                for tid, rows in extra_reads.items():
+                    merged.setdefault(tid, [])
+                    merged[tid] = sorted(list(merged[tid]) + list(rows))
+                rrp_extra = dict(rrp_extra)
+                rrp_extra['raw_reads'] = merged
+        D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra, nc_ctx=nc_ctx, shared=shared_tracks)
+        import duplicate_box_suppress as dbs
+        dup_rep = dbs.suppress(T3, D3, shared=shared_tracks)
+        # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
+        names_rep = dnt.apply(T3, D3, dnt.roster_names(root))
+        import away_sock_team as ast
+        away_rows = None
+        if bands and os.path.exists(bands):
+            with np.load(bands) as bands_file:
+                away_rows = bands_file["rows"]
+        away_rep = ast.apply(T3, D3, away_rows) if away_rows is not None else dict(applied=False, reason="no stored band samples")
         run = wg.new_run_dir(root, 'rules_umpire')
         wg.set_run_dir(run)
         rdir, udir = os.path.join(run, 'rules'), os.path.join(run, 'umpire')
@@ -43,11 +190,48 @@ def main(argv=None):
         os.mkdir(udir)
         wg.dump_pickle(lookup, os.path.join(rdir, f'{ra.name}_lookup.pkl'))
         wg.dump_json(rep, os.path.join(rdir, 'rules_report.json'), indent=1)
+        wg.dump_json(crep, os.path.join(rdir, 'name_conservation.json'), indent=1)
+        wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
+        if restored is not None:
+            wg.dump_json(dict(restored=restored), os.path.join(udir, 'kit_team_restore.json'), indent=1)
+        wg.dump_json(dict(restored=home_restored), os.path.join(udir, 'home_kit_hue.json'), indent=1)
+        wg.dump_json(rrp_rep, os.path.join(udir, 'rescue_role_prior.json'), indent=1)
+        wg.dump_json(dup_rep, os.path.join(udir, 'duplicate_box_suppress.json'), indent=1)
+        wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)
+        wg.dump_json(away_rep, os.path.join(udir, 'away_sock_team.json'), indent=1)
+        if seed is not None:
+            wg.dump_json(uk.tm.clean_json(seed), os.path.join(udir, 'team_kit_seed.json'), indent=1)
+        if ball_path:
+            import ball_round_trip as brt
+            ball, low, z = ball_loading.result()
+            if cands_path:
+                import ball_plausibility as bp
+                fixed, name = bp.smooth(ball, low, T3, rrp_extra['H'], z['valid_mask']), 'ball_plausibility.json'
+            else:
+                fixed, name = brt.fix_round_trips(ball, T3, rrp_extra['H'], z['valid_mask']), 'ball_round_trip.json'
+            with wg.guarded_open(os.path.join(udir, name), 'w') as f:
+                f.write(json.dumps(fixed))
+        # Restore named boxes after the ball stage so ball output stays based on the original tracks.
+        import named_low_confidence as nlc
+        low_rep = nlc.keep_named(T3, D3, roster_rules=nlc.load_roster_rules(root))
+        import one_player_one_box as opob
+        hair_rows = None
+        hair_path = os.path.join(root, 'hair_features_20261229_124824', 'game_b_hair.npz') if ua.name == 'game_b' else os.path.join(root, 'hair_features_20261229_124844', 'game_a_hair.npz')
+        if os.path.exists(hair_path):
+            with np.load(hair_path) as hair_file:
+                hair_rows = hair_file['rows']
+        opob_rep = opob.resolve(T3, D3, bands=away_rows, hair=hair_rows)
+        import sock_shoe_split as sss
+        split_rep = sss.apply(root, ua.name, T3, D3, bands)
+        wg.dump_json(split_rep, os.path.join(udir, 'sock_shoe_split.json'), indent=1)
+        wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
         with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
             f.write(json.dumps(T3))
-        wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
-        wg.dump_json(uk.tm.clean_json(urep), os.path.join(udir, 'umpire_report.json'), indent=1)
+        wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)
+        wg.dump_json(opob_rep, os.path.join(udir, 'one_player_one_box.json'), indent=1)
     finally:
+        if ball_pool is not None:
+            ball_pool.shutdown(wait=False)
         if gc_on:
             gc.enable()
     print(run)

@@ -56,9 +56,34 @@ class RulesUmpireTest(unittest.TestCase):
                     "--bands", "b", "--homography", "h", "--venue", "home",
                     "--umpire", root, "--bands", "b", "--model", "m", "--video", "v"]
             saved = wg._run_dir
+            import contextlib
+            import home_kit_cache as hkc
+            import home_kit_hue as hkh
+            import name_conservation as nc
+            import rescue_role_prior as rrp
+            import umpire_labels
+            import sock_shoe_split as sss
+            one = sys.modules.get("one_player_one_box") or __import__("one_player_one_box")
+            patches = [
+                mock.patch.object(hkc, "resolve", return_value="cache"),
+                mock.patch.object(hkc, "Stored", return_value=mock.MagicMock()),
+                mock.patch.object(hkh, "restore_home_kit", return_value=None),
+                mock.patch.object(nc, "load_chain", return_value=(None, None, None)),
+                mock.patch.object(nc, "pipeline_frame_size", return_value=None),
+                mock.patch.object(nc, "apply_from_chain", side_effect=lambda root, path, D, *a, **k: (D, {})),
+                mock.patch.object(rrp, "load_extra", return_value={}),
+                mock.patch.object(rrp, "rescue_and_role_prior", side_effect=lambda D, *a, **k: (D, {})),
+                mock.patch.object(umpire_labels, "assign_umpire_labels", return_value=None),
+                mock.patch.object(__import__("named_low_confidence"), "load_roster_rules", return_value={}),
+                mock.patch.object(sss, "apply", return_value={}),
+                mock.patch.object(one, "resolve", return_value={}),
+            ]
             try:
-                with mock.patch.object(rl, "compute", return_value=(mid_d, mid_t, {"k": 1}, {"r": 1})), \
+                with contextlib.ExitStack() as stack, \
+                        mock.patch.object(rl, "compute", return_value=(mid_d, mid_t, {"k": 1}, {"r": 1})), \
                         mock.patch.object(uk, "compute", return_value=(out_d, out_t, {"u": 1})) as ump:
+                    for patcher in patches:
+                        stack.enter_context(patcher)
                     ru.main(args)
             finally:
                 wg._run_dir = saved

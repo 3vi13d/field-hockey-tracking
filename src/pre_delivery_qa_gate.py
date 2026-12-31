@@ -714,6 +714,8 @@ def run_gate(tracks_path, ball_path, homography_path, video=None, source=None, f
     checks["team_a_confirmed_number_share"] = q4.check_team_a_confirmed_number_share(tracks)
     checks["identity_switches_per_min"] = q4.check_identity_switches_per_min(tracks, fps)
     checks["umpire_identity_count"] = q4.check_umpire_identity(tracks)
+    from umpire_labels import check_umpire_labels
+    checks["umpire_labels"] = check_umpire_labels(tracks, teams)
     checks["radar_orientation"] = q4.check_radar_orientation(renderer_path)
     checks["stationary_ball_window"] = q4.check_stationary_ball_window(ball)
     checks["lock_lost_ball"] = q4.check_lock_lost_ball(ball, valid)

@@ -215,9 +215,12 @@ def main(argv=None, extract_home_kit=None):
         # Restore named boxes after the ball stage so ball output stays based on the original tracks.
         import named_low_confidence as nlc
         low_rep = nlc.keep_named(T3, D3, roster_rules=nlc.load_roster_rules(root))
+        import one_player_one_box as opob
+        opob_rep = opob.resolve(T3, D3)
         with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
             f.write(json.dumps(T3))
         wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)
+        wg.dump_json(opob_rep, os.path.join(udir, 'one_player_one_box.json'), indent=1)
     finally:
         if ball_pool is not None:
             ball_pool.shutdown(wait=False)

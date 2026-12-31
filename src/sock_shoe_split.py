@@ -68,6 +68,9 @@ def apply(root, game, tracks, D, bands_path):
         raise FileNotFoundError(f"sock/shoe split has no bands path for game {game!r}")
     shoe_path = os.path.join(root, shoe_rel_path)
     reads_path = os.path.join(root, "v6_9", "work", "digit_reads.pkl")
+    run = os.environ.get("FHT_RUN_DIR")
+    if run and os.path.isfile(os.path.join(run, "digit_reads.pkl")):
+        reads_path = os.path.join(run, "digit_reads.pkl")
     missing = [p for p in (shoe_path, bands_path, reads_path) if not os.path.exists(p)]
     if missing:
         raise FileNotFoundError("sock/shoe split missing inputs: " + ", ".join(missing))

@@ -51,7 +51,13 @@ def input_paths(cfg, root, game):
     """Resolve every input path for one game. A game entry may override any input."""
     paths = dict(cfg["inputs"])
     paths.update((cfg.get("games") or {}).get(game, {}).get("inputs", {}))
-    return {k: f"{root}/{v.replace('{game}', game)}" for k, v in paths.items()}
+    resolved = {k: f"{root}/{v.replace('{game}', game)}" for k, v in paths.items()}
+    run = os.environ.get("FHT_RUN_DIR")
+    if run:
+        rebuilt = os.path.join(run, "digit_reads.pkl")
+        if os.path.isfile(rebuilt):
+            resolved["reads"] = rebuilt
+    return resolved
 
 
 def keeper_ids(cfg, game):

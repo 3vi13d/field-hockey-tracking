@@ -26,17 +26,5 @@ wg.dump_pickle({'F': F, 'Hm': H['H_img_to_pitch_m'], 'valid': H['valid_mask']}, 
 wg.dump_pickle(reads, wg.out_path('digit_reads.pkl'), protocol=pickle.HIGHEST_PROTOCOL)
 print('ok', len(F), len(reads))
 
-# Precomputed pitch position (metres) and edge flag for every track box, plus per-frame
-# lists of unnamed-candidate Tam boxes. Runtime v6.9 reads this instead of the 25 MB index.
-PP = {}
-EDGE = {}
-for fi, ts in F.items():
-    for tid, t in ts.items():
-        b = t['bbox']
-        if H['valid_mask'][fi]:
-            q = H['H_img_to_pitch_m'][fi] @ np.array([(b[0] + b[2]) / 2.0, b[3], 1.0])
-            PP[(fi, tid)] = (float(q[0] / q[2]), float(q[1] / q[2]))
-        EDGE[(fi, tid)] = bool(b[0] <= 12 or b[2] >= 1920 - 12)
-TEAM = {fi: {tid: (t.get('team'), bool(t.get('staff'))) for tid, t in ts.items()} for fi, ts in F.items()}
-wg.dump_pickle({'pitch': PP, 'edge': EDGE, 'team': TEAM}, wg.out_path('pitch_cache.pkl'), protocol=pickle.HIGHEST_PROTOCOL)
-print('pitch cache', len(PP))
+# Pitch and track-index caches do not depend on digit-read mapping.
+# Leave the saved pitch cache in place so a digit-cache rebuild does not recompute it.

@@ -1,0 +1,98 @@
+{
+  "note": "Explicit known failures of the rendered-film gate. game B umpire_identity_count on frames 9287-9290 only, approved by the owner at 8:02 PM PT 29 Dec 2026. Seven game A unnamed-player cases added with approval by the owner at 9:04 PM PT 29 Dec 2026. Only these exact game and correction ids may fail without blocking promotion. Any other failing case blocks promotion. This list cannot be changed by a threshold, ratio or command-line option. Removing or editing any entry requires an entry in approved_changes recording the owner's explicit approval.",
+  "clearing_requirement": "The #24 fix must remove the game B umpire_identity_count entries. The seven game A cases must be cleared on #23/#8. No entry may be removed or edited without the owner's yes, including after the underlying issue is fixed.",
+  "known_failures": [
+    {
+      "game": "game_b",
+      "check": "umpire_identity_count",
+      "id": "frame:9287",
+      "tracking": "tracked on #24 duplicate umpire box"
+    },
+    {
+      "game": "game_b",
+      "check": "umpire_identity_count",
+      "id": "frame:9288",
+      "tracking": "tracked on #24 duplicate umpire box"
+    },
+    {
+      "game": "game_b",
+      "check": "umpire_identity_count",
+      "id": "frame:9289",
+      "tracking": "tracked on #24 duplicate umpire box"
+    },
+    {
+      "game": "game_b",
+      "check": "umpire_identity_count",
+      "id": "frame:9290",
+      "tracking": "tracked on #24 duplicate umpire box"
+    },
+    {
+      "game": "game_a",
+      "check": "game_a_corrections",
+      "id": "owner_1215_5095",
+      "tracking": "tracked on #23/#8; removal needs the owner's yes"
+    },
+    {
+      "game": "game_a",
+      "check": "game_a_corrections",
+      "id": "owner_double21_1143_clash",
+      "tracking": "tracked on #23/#8; removal needs the owner's yes"
+    },
+    {
+      "game": "game_a",
+      "check": "game_a_corrections",
+      "id": "owner_1143_later_13",
+      "tracking": "tracked on #23/#8; removal needs the owner's yes"
+    }
+  ],
+  "approved_changes": [
+    {
+      "before": {
+        "game": "game_a",
+        "check": "game_a_corrections",
+        "id": "owner_p4_13_early",
+        "tracking": "tracked on #23/#8; removal needs the owner's yes"
+      },
+      "after": null,
+      "approved_by": "the owner",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "the owner approved directly at 10:58 PM PT on 29 Dec 2026 removing owner_p4_13_early, which now passes. the owner said: \"Yes, drop the 4 passing cases.\""
+    },
+    {
+      "before": {
+        "game": "game_a",
+        "check": "game_a_corrections",
+        "id": "owner_61_13",
+        "tracking": "tracked on #23/#8; removal needs the owner's yes"
+      },
+      "after": null,
+      "approved_by": "the owner",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "the owner approved directly at 10:58 PM PT on 29 Dec 2026 removing owner_61_13, which now passes. the owner said: \"Yes, drop the 4 passing cases.\""
+    },
+    {
+      "before": {
+        "game": "game_a",
+        "check": "game_a_corrections",
+        "id": "owner_68_p20",
+        "tracking": "tracked on #23/#8; removal needs the owner's yes"
+      },
+      "after": null,
+      "approved_by": "the owner",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "the owner approved directly at 10:58 PM PT on 29 Dec 2026 removing owner_68_p20, which now passes. the owner said: \"Yes, drop the 4 passing cases.\""
+    },
+    {
+      "before": {
+        "game": "game_a",
+        "check": "game_a_corrections",
+        "id": "owner_71_named",
+        "tracking": "tracked on #23/#8; removal needs the owner's yes"
+      },
+      "after": null,
+      "approved_by": "the owner",
+      "approved_at": "2026-12-29T22:58:00-08:00",
+      "note": "the owner approved directly at 10:58 PM PT on 29 Dec 2026 removing owner_71_named, which now passes. the owner said: \"Yes, drop the 4 passing cases.\""
+    }
+  ]
+}

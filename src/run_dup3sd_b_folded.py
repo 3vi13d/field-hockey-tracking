@@ -20,8 +20,9 @@ import dup3sd_b_config as dcfg
 ROOT = os.path.abspath(sys.argv[1])
 G = sys.argv[2]
 RUN = wg.begin_run(ROOT, 'dup3sd_b_folded')
-SCR = os.environ.get('FHT_DUP3SD_B_SCRIPTS', HERE)
-C19C = os.environ.get('FHT_V6_19C_RUNNER', os.path.join(HERE, 'run_lost.py'))
+CFG = dcfg.load_config()
+SCR = os.environ.get('FHT_DUP3SD_B_SCRIPTS') or (dcfg.runner_path(CFG, 'scripts', '.') if (CFG.get('runners') or {}).get('scripts') else HERE)
+C19C = os.environ.get('FHT_V6_19C_RUNNER') or (dcfg.runner_path(CFG, 'v6_19c') if (CFG.get('runners') or {}).get('v6_19c') else os.path.join(HERE, 'run_lost.py'))
 
 held = {}
 _dump = wg.dump_pickle

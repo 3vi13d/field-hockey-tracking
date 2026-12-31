@@ -7,6 +7,9 @@ rather than in code:
 - configs/dup3sd_b.example.json (committed, synthetic ids).
 
 Set FHT_DUP3SD_B_CONFIG to load a different file.
+
+The optional "runners" entry names the v6.19c runner and the folder holding the stage scripts.
+Relative runner paths are resolved from this folder.
 """
 import json
 import os
@@ -48,11 +51,24 @@ def input_paths(cfg, root, game):
     """Resolve every input path for one game. A game entry may override any input."""
     paths = dict(cfg["inputs"])
     paths.update((cfg.get("games") or {}).get(game, {}).get("inputs", {}))
-    return {k: f"{root}/{v.replace('{game}', game)}" for k, v in paths.items()}
+    resolved = {k: f"{root}/{v.replace('{game}', game)}" for k, v in paths.items()}
+    run = os.environ.get("FHT_RUN_DIR")
+    if run:
+        rebuilt = os.path.join(run, "digit_reads.pkl")
+        if os.path.isfile(rebuilt):
+            resolved["reads"] = rebuilt
+    return resolved
 
 
 def keeper_ids(cfg, game):
     return set((cfg.get("games") or {}).get(game, {}).get("keeper_track_ids", []))
+
+
+def runner_path(cfg, name, default=None):
+    path = (cfg.get("runners") or {}).get(name, default)
+    if not path:
+        raise ValueError(f"dup3sd_b config is missing runners.{name}")
+    return os.path.join(HERE, os.path.expanduser(path))
 
 
 def single_digits(cfg):

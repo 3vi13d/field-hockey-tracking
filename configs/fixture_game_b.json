@@ -1,0 +1,7 @@
+{
+  "fixture": {
+    "home": {"team": "team A", "shirt": "royal blue"},
+    "away": {"team": "game B", "shirt": "white", "socks": "pink"},
+    "source": "the owner's rule, 29 Dec 2026: team A at home in royal blue, the away side usually white, game B with pink socks."
+  }
+}

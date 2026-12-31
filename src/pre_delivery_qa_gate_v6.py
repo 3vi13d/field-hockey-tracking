@@ -155,8 +155,9 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
              "roster_team_mismatch", "gk_label_invalid", "gk_outside_circle", "keeper_missing_near_goal",
              "team_box_outside_pitch", "real_player_hidden", "roster_jersey_mismatch", "roster_name_duplicate",
              "team_a_confirmed_number_share", "identity_switches_per_min", "umpire_identity_count",
+             "umpire_labels",
              "radar_orientation", "stationary_ball_0636", "lock_lost_ball", "propagated_name_conflict",
-             "same_name_two_tracks", "team_a_name_once_per_frame", "relink_speed", "rendered_names_visible",
+             "same_name_two_tracks", "team_a_name_once_per_frame", "relink_speed", "rendered_names_visible", "rendered_label_glyphs",
              "drawn_regression_cases"]
     checks["game_identity"] = dict(status="PASS" if identity_ok else "FAIL", problems=problems,
                                    rule="FAIL if --game is unknown, or the homography MD5 or frame counts do not match that game")
@@ -268,6 +269,8 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
     checks["team_a_confirmed_number_share"] = share
     checks["identity_switches_per_min"] = qc.check_identity_switches_per_min(tracks, fps)
     checks["umpire_identity_count"] = qc.check_umpire_identity(tracks)
+    from umpire_labels import check_umpire_labels
+    checks["umpire_labels"] = check_umpire_labels(tracks, teams)
 
     if not renderer_path or not os.path.isfile(renderer_path):
         checks["radar_orientation"] = fail("renderer source missing or not given")
@@ -355,10 +358,16 @@ def run_gate_v6(game_id, tracks_path, ball_path, homography_path, video=None, so
     elif profiles is None:
         checks["rendered_names_visible"] = fail(f"player profiles {p_err}")
     else:
-        rn = qc.check_rendered_names_visible(tracks, video, source, profiles_map)
+        needs_layout = bool(renderer_path and os.path.isfile(renderer_path) and
+                            "def place_labels(" in Path(renderer_path).read_text())
+        rn = qc.check_rendered_names_visible(tracks, video, source, profiles_map,
+                                             legacy_label_positions=not needs_layout)
         if rn.get("sampled", 0) == 0 and rn.get("status") == "PASS":
             rn = dict(rn, status="FAIL", reason="no confirmed named tracks to sample")
         checks["rendered_names_visible"] = rn
+
+    from label_glyph_qa import check_label_glyphs
+    checks["rendered_label_glyphs"] = check_label_glyphs(renderer_path, root, profiles_map, tracks)
 
     checks["drawn_regression_cases"] = regression_check(game_id, game, root, drawn_path, tracks_path,
                                                         base_drawn_path, base_tracks_path, promotion_record,

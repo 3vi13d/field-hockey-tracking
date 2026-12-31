@@ -3,7 +3,7 @@ Usage: run_name_drop_kit.py ROOT GAME CONFIG [--run-dir DIR]
 
 CONFIG is a per-game JSON file; see configs/name_drop_kit.example.json. The carry-over,
 camera-pan and piece-cache stages are local scripts under ROOT, named in CONFIG["pipeline"]."""
-import json, os, pickle, runpy, sys, time
+import gc, json, os, pickle, runpy, sys, time
 from contextlib import contextmanager
 
 
@@ -59,12 +59,170 @@ def preserve_kit_splits(wg):
         pickle.dump = initial_pickle
 
 
+CACHE_STATE = {"digit_reads": None, "rebuild_piece": False}
+
+
+def _sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cache_build_version(code_dir, root):
+    """Version of the code that builds the digit-read cache."""
+    import hashlib
+    h = hashlib.sha256()
+    local = os.path.join(code_dir, "v6_9", "build_cache.py")
+    builder = local if os.path.isfile(local) else os.path.join(root, "v6_9", "build_cache.py")
+    h.update(b"build_cache\0")
+    h.update(_sha256_file(builder).encode())
+    confusion = os.path.join(code_dir, "src", "ocr_confusion.py")
+    if os.path.isfile(confusion):
+        h.update(b"ocr_confusion\0")
+        h.update(_sha256_file(confusion).encode())
+    piece = os.path.join(root, "v6_9", "build_piece_cache.py")
+    h.update(b"build_piece_cache\0")
+    h.update(_sha256_file(piece).encode())
+    return h.hexdigest(), builder
+
+
+def baseline_cache_version(root):
+    import hashlib
+    h = hashlib.sha256()
+    h.update(b"build_cache\0")
+    h.update(_sha256_file(os.path.join(root, "v6_9", "build_cache.py")).encode())
+    h.update(b"build_piece_cache\0")
+    h.update(_sha256_file(os.path.join(root, "v6_9", "build_piece_cache.py")).encode())
+    return h.hexdigest()
+
+
+def install_digit_reads_redirect(rebuilt):
+    """Make later stages read the digit cache rebuilt by this run."""
+    import builtins
+    real_open = builtins.open
+    target = os.path.realpath(rebuilt)
+
+    def redirected(file, *args, **kwargs):
+        try:
+            name = os.fspath(file)
+        except TypeError:
+            return real_open(file, *args, **kwargs)
+        if isinstance(name, str) and name.endswith("digit_reads.pkl") and os.path.realpath(name) != target:
+            mode = args[0] if args else kwargs.get("mode", "r")
+            if "r" in str(mode) and "w" not in str(mode) and "a" not in str(mode):
+                return real_open(target, *args, **kwargs)
+        return real_open(file, *args, **kwargs)
+
+    builtins.open = redirected
+
+
+def refresh_digit_cache(wg, root, run, code_dir):
+    """Rebuild digit reads when the cache-build code version differs from the saved cache."""
+    version, builder = cache_build_version(code_dir, root)
+    if version == baseline_cache_version(root):
+        CACHE_STATE["digit_reads"] = None
+        CACHE_STATE["rebuild_piece"] = False
+        return
+    saved_argv = sys.argv[:]
+    try:
+        execute(builder)
+    finally:
+        sys.argv = saved_argv
+    rebuilt = os.path.join(run, "digit_reads.pkl")
+    if not os.path.isfile(rebuilt):
+        raise FileNotFoundError("digit cache rebuild did not write " + rebuilt)
+    CACHE_STATE["digit_reads"] = rebuilt
+    CACHE_STATE["rebuild_piece"] = True
+    install_digit_reads_redirect(rebuilt)
+    with open(os.path.join(run, "digit_reads_version.txt"), "w") as f:
+        f.write(version + chr(10))
+
+
+
+def _read_counts(reads, tid, frames):
+    from collections import Counter
+    full = Counter()
+    part = Counter()
+    for fi in frames:
+        for txt, cf in reads.get((tid, fi), ()):
+            if cf < 0.6:
+                continue
+            if len(txt) == 2:
+                full[txt] += 1
+            elif len(txt) == 1:
+                part[txt] += 1
+    return full, part
+
+
+def update_piece_cache_from_reads(wg, root, run):
+    """Update the saved piece cache for digit reads that changed, without rescanning every piece."""
+    from collections import Counter
+    saved_piece = os.path.join(root, "v6_9", "work", "piece_cache.pkl")
+    saved_reads_path = os.path.join(root, "v6_9", "work", "digit_reads.pkl")
+    new_reads_path = CACHE_STATE["digit_reads"]
+    with open(saved_piece, "rb") as f:
+        cache = list(pickle.load(f))
+    with open(saved_reads_path, "rb") as f:
+        old_reads = pickle.load(f)
+    with open(new_reads_path, "rb") as f:
+        new_reads = pickle.load(f)
+    with open(os.path.join(run, "v6_8_drawn.pkl"), "rb") as f:
+        pieces = pickle.load(f)["pieces"]
+    changed = set()
+    for key in set(old_reads) | set(new_reads):
+        if old_reads.get(key) != new_reads.get(key):
+            changed.add(key)
+    if len(cache) != len(pieces):
+        saved_argv = sys.argv[:]
+        try:
+            execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
+        finally:
+            sys.argv = saved_argv
+        return os.path.join(run, "piece_cache.pkl")
+    for i, piece in enumerate(pieces):
+        tid = piece["tid"]
+        frames = piece["frames"]
+        touched = [fi for fi in frames if (tid, fi) in changed]
+        if not touched:
+            continue
+        full = Counter(cache[i].get("full") or {})
+        part = Counter(cache[i].get("part") or {})
+        for fi in touched:
+            for txt, cf in old_reads.get((tid, fi), ()):
+                if cf < 0.6:
+                    continue
+                if len(txt) == 2:
+                    full[txt] -= 1
+                elif len(txt) == 1:
+                    part[txt] -= 1
+            for txt, cf in new_reads.get((tid, fi), ()):
+                if cf < 0.6:
+                    continue
+                if len(txt) == 2:
+                    full[txt] += 1
+                elif len(txt) == 1:
+                    part[txt] += 1
+        cache[i] = dict(
+            cache[i],
+            full={k: v for k, v in full.items() if v},
+            part={k: v for k, v in part.items() if v},
+        )
+    out = os.path.join(run, "piece_cache.pkl")
+    wg.dump_pickle(cache, out, protocol=pickle.HIGHEST_PROTOCOL)
+    return out
+
+
 def refresh_carry_cache(wg, root, run, builder=None):
     """Reuse the saved carry cache and recompute pieces handled by the name-drop stage."""
     from collections import Counter
 
     builder = builder or os.path.join(root, "v6_9", "build_piece_cache.py")
     saved = os.path.join(root, "v6_9", "work", "piece_cache.pkl")
+    if CACHE_STATE["rebuild_piece"]:
+        saved = update_piece_cache_from_reads(wg, root, run)
     if not os.path.exists(saved):
         execute(builder)
         return
@@ -92,7 +250,10 @@ def refresh_carry_cache(wg, root, run, builder=None):
         name = max(counts, key=counts.get) if counts else None
         if name != cache[i]["name"]:
             cache[i] = dict(cache[i], name=name)
-    wg.dump_pickle(cache, os.path.join(run, "piece_cache.pkl"), protocol=pickle.HIGHEST_PROTOCOL)
+    out_name = "piece_cache_refreshed.pkl" if CACHE_STATE["rebuild_piece"] else "piece_cache.pkl"
+    wg.dump_pickle(cache, os.path.join(run, out_name), protocol=pickle.HIGHEST_PROTOCOL)
+    if CACHE_STATE["rebuild_piece"]:
+        CACHE_STATE["piece_cache"] = os.path.join(run, out_name)
 
 
 @contextmanager
@@ -170,7 +331,7 @@ def inline_kit_data(wg, root, run, config):
 
     runtime = dict(config)
     runtime["team_lookup"] = os.path.join(run, "team_lookup_inline.pkl")
-    runtime["piece_cache"] = os.path.join(run, "piece_cache.pkl")
+    runtime["piece_cache"] = CACHE_STATE.get("piece_cache") or os.path.join(run, "piece_cache.pkl")
     original_config = os.environ.get("FHT_NAME_KIT_CONFIG")
 
     # Save only the small configuration; the lookup itself stays in memory.
@@ -221,6 +382,17 @@ def execute(path, argv=None):
     sys.argv = [str(path)] + [str(x) for x in (argv or [])]
     runpy.run_path(str(path), run_name="__main__")
 
+def select_folded_runner(here, pipe, p):
+    """Use the single-digit stage shipped with this code, not a stale config snapshot."""
+    if os.path.basename(here) == "chain":
+        local = os.path.normpath(os.path.join(here, "..", "src", "run_dup3sd_b_folded.py"))
+    else:
+        local = os.path.join(here, "run_dup3sd_b_folded.py")
+    if os.path.isfile(local):
+        return local
+    return p(pipe.get("folded_runner", os.path.join(here, "run_dup3sd_b_folded.py")))
+
+
 def main():
     root = os.path.abspath(sys.argv[1])
     game, cfg = sys.argv[2], os.path.abspath(sys.argv[3])
@@ -243,12 +415,20 @@ def main():
     base = p(pipe["kit_gate_data"])
 
     t0 = time.perf_counter()
+    code_dir = os.path.dirname(here)
+    if os.path.basename(here) == "chain":
+        code_dir = os.path.dirname(here)
+    else:
+        code_dir = os.path.dirname(here)
+    refresh_digit_cache(wg, root, run, code_dir)
     with inline_kit_data(wg, root, run, config) as runtime:
         execute(p(pipe.get("build_v6_1k", os.path.join(here, "build_v6_1k.py"))))
         with preserve_kit_splits(wg):
             execute(os.path.join(here, "clean_single_digit_name_kit.py"))
             if "team_lookup" not in config:
                 refresh_carry_cache(wg, root, run, p(pipe.get("build_piece_cache", "v6_9/build_piece_cache.py")))
+            if CACHE_STATE.get("piece_cache"):
+                runtime["piece_cache"] = CACHE_STATE["piece_cache"]
             carry = p(pipe.get("carry_over", "v6_9/carry_over.py"))
             with open(carry) as f:
                 source = f.read()
@@ -264,10 +444,17 @@ def main():
                 os.path.join(base, game + "_bands.npz"), os.path.join(base, game + "_cluster_model.json"),
                 os.path.join(run, "v6_14_drawn.pkl"), game + "_v6_16d_drawn.pkl", game + "_gate_d.json",
                 "--run-dir", run])
-            execute(p(pipe.get("folded_runner", os.path.join(here, "run_dup3sd_b_folded.py"))),
+            execute(select_folded_runner(here, pipe, p),
                     [root, game, p(pipe["lost_name_lookup"]), gate_out])
     print("WALL", time.perf_counter() - t0)
     print("RUN", run)
 
 if __name__ == "__main__":
-    main()
+    # The track graph is large; cyclic GC only rescans it during this short chain.
+    gc_on = gc.isenabled()
+    gc.disable()
+    try:
+        main()
+    finally:
+        if gc_on:
+            gc.enable()

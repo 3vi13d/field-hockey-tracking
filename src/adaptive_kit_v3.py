@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Adaptive per-game kit classifier v3.3: 3-band (jersey + shorts/skirt + socks) discriminative
-kit model, explicit umpire/gk roles (neon yellow / neon pink-red officials and teal-cyan / dark-smock
+kit model, explicit umpire/gk roles (officials in a third kit matching neither team, and teal-cyan / dark-smock
 goalkeepers, strictly far from both outfield team centroids, with optional pitch-homography near-goal
 gating), and general mid-track team-flip + non-team-flip splitting.
 
@@ -329,9 +329,9 @@ def classify_non_team_role(kind, pitch_xy=None, goal_margin_yd=18.0,
 
     Domain rules:
     - Goalkeepers are only allowed near their goals (x <= goal_margin_yd or x >= pitch_len_yd - goal_margin_yd).
-    - Bright high-chroma official tops (pink/red, yellow) are umpires even when standing near the circle.
+    - Officials wear a third kit that matches neither team's learned kit, whatever its colour.
     - When homography is valid for the track, midfield non-team tracks are always 'umpire'.
-    - When homography is absent or drifted, fall back to colour/kit cue ('pink'/'yellow' -> 'umpire',
+    - When homography is absent or drifted, fall back to the kit cue ('third' -> 'umpire',
       'goalkeeper'/'dark_gk' -> 'gk', else 'other').
     """
     valid = []
@@ -344,14 +344,14 @@ def classify_non_team_role(kind, pitch_xy=None, goal_margin_yd=18.0,
                 valid.append((x, y))
         req = min(min_valid_pts, len(pitch_xy))
         if len(valid) >= req and len(valid) >= 0.25 * len(pitch_xy):
-            if kind in ('pink', 'yellow'):
+            if kind == 'third':
                 return 'umpire'
             x_med = float(np.median([p[0] for p in valid]))
             y_med = float(np.median([p[1] for p in valid]))
             near_goal = (x_med <= goal_margin_yd or x_med >= pitch_len_yd - goal_margin_yd) and (-5.0 <= y_med <= pitch_wid_yd + 5.0)
             return 'gk' if near_goal else 'umpire'
 
-    if kind in ('pink', 'yellow'):
+    if kind == 'third':
         return 'umpire'
     if kind in ('goalkeeper', 'dark_gk'):
         return 'gk'
@@ -493,9 +493,6 @@ def main():
     ap.add_argument('--smooth_win', type=int, default=9)
     ap.add_argument('--other_d', type=float, default=0.6)
     ap.add_argument('--other_min_len', type=int, default=8, help='minimum observations for a track to be labelled REF/GK')
-    ap.add_argument('--yellow_db', type=float, default=12.0, help='Lab b* margin above max outfield team centroid for yellow officials')
-    ap.add_argument('--pink_da', type=float, default=15.0, help='Lab a* margin above max outfield team centroid for pink/red officials')
-    ap.add_argument('--official_sat', type=float, default=45.0, help='minimum median HSV saturation for yellow/pink officials')
     ap.add_argument('--gk_s', type=float, default=60.0)
     ap.add_argument('--gk_hue_lo', type=float, default=86.0)
     ap.add_argument('--gk_hue_hi', type=float, default=105.0)
@@ -609,8 +606,8 @@ def main():
     a_max = max(cent[0][1], cent[1][1]); b_max = max(cent[0][2], cent[1][2])
 
     far = dmin > a.other_d * sep
-    yellow = (S[:, 2] > b_max + a.yellow_db) & (HS[:, 1] >= a.official_sat) & (meta_n >= a.other_min_len)
-    pink = (S[:, 1] > a_max + a.pink_da) & (HS[:, 1] >= a.official_sat) & (meta_n >= a.other_min_len)
+    # Third kit: the track shirt is far from both team kits learned for this game, whatever its colour.
+    third = far & (meta_n >= a.other_min_len)
     gk = (HS[:, 1] >= a.gk_s) & (HS[:, 0] >= a.gk_hue_lo) & (HS[:, 0] <= a.gk_hue_hi) & (S[:, 1] <= a.gk_a) & (meta_n >= a.gk_min_len)
     cent_dark, cent_light = cent[dark], cent[1 - dark]
     dark_gk = np.array([
@@ -646,15 +643,14 @@ def main():
             olive_gk[k] = near_goal_status(pxy, goal_margin_yd=a.goal_margin_yd) is True
 
     # Keep the 3-band team model fitted on the same inliers as before; olive keepers only change role labels.
-    is_other = (far & (yellow | pink)) | (far & gk) | dark_gk
+    is_other = third | (far & gk) | dark_gk
     is_other_role = is_other | olive_gk
     other_kind = {}
     for k in range(len(meta)):
         if not is_other_role[k]: continue
         tid = meta[k]['tid']
         if gk[k] or dark_gk[k] or olive_gk[k]: other_kind[tid] = 'goalkeeper'
-        elif pink[k]: other_kind[tid] = 'pink'
-        else: other_kind[tid] = 'yellow'
+        else: other_kind[tid] = 'third'
 
     # ---- 4b. Collect frame-level observations for clean outfield inliers & fit adaptive 3-band model
     clean_inliers = {c: (inlier_masks[c] & (~is_other)) for c in (0, 1)}
@@ -716,9 +712,7 @@ def main():
                 zu = (up3 - mu) / sd
                 dm = min(float(np.linalg.norm(zu - A_c)), float(np.linalg.norm(zu - B_c)))
                 is_far = dm > a.other_d * sep
-                sat_ok = (not np.isnan(sat)) and sat >= a.official_sat
-                yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db)
-                pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da)
+                third_kit = is_far
                 gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a
                 dgk = is_dark_gk_color(
                     up3, sat, cent_dark, cent_light, bool(dm > a.dark_gk_d * sep),
@@ -726,7 +720,7 @@ def main():
                     dark_gk_max_chroma=a.dark_gk_max_chroma, dark_gk_max_sat=a.dark_gk_max_sat,
                     dark_gk_dark_l=a.dark_gk_dark_l,
                 )
-                if yel or pnk or gkk or dgk:
+                if third_kit or gkk or dgk:
                     out.append(2)
                     continue
             ab, _ = classify_ab(up3, mid3, sock3, sat, wf)
@@ -747,9 +741,7 @@ def main():
             dAu = float(np.linalg.norm(zu - A_c)); dBu = float(np.linalg.norm(zu - B_c))
             dm = min(dAu, dBu)
             is_far = dm > a.other_d * sep
-            sat_ok = (not np.isnan(sat)) and sat >= a.official_sat
-            yel = is_far and sat_ok and (up3[2] > b_max + a.yellow_db) and len(o_seg) >= a.other_min_len
-            pnk = is_far and sat_ok and (up3[1] > a_max + a.pink_da) and len(o_seg) >= a.other_min_len
+            third_kit = is_far and len(o_seg) >= a.other_min_len
             gkk = is_far and (not np.isnan(hue)) and (not np.isnan(sat)) and sat >= a.gk_s and a.gk_hue_lo <= hue <= a.gk_hue_hi and up3[1] <= a.gk_a and len(o_seg) >= a.gk_min_len
             dgk = (len(o_seg) >= a.gk_min_len) and is_dark_gk_color(
                 up3, sat, cent_dark, cent_light, bool(dm > a.dark_gk_d * sep),
@@ -758,20 +750,18 @@ def main():
                 dark_gk_dark_l=a.dark_gk_dark_l,
             )
             ogk = False
-            if not (yel or pnk or gkk or dgk) and H_yd is not None and len(o_seg) >= a.olive_gk_min_len:
+            if not (third_kit or gkk or dgk) and H_yd is not None and len(o_seg) >= a.olive_gk_min_len:
                 with np.errstate(all='ignore'):
                     umed = np.nanmedian(np.array([ufeats[(x[0], x[1])] for x in o_seg], float), axis=0)
                 if is_olive_gk_color(umed, cent_dark, olive_max_l=a.olive_gk_max_l, olive_max_a=a.olive_gk_max_a,
                                      olive_min_b=a.olive_gk_min_b, olive_max_b=a.olive_gk_max_b,
                                      dark_team_min_chroma=a.dark_team_min_chroma):
                     ogk = near_goal_status(project_footpoints(o_seg, T['frames'], H_yd), goal_margin_yd=a.goal_margin_yd) is True
-            if yel or pnk or gkk or dgk or ogk:
+            if third_kit or gkk or dgk or ogk:
                 if gkk or dgk or ogk:
                     kind = 'goalkeeper'
-                elif pnk:
-                    kind = 'pink'
                 else:
-                    kind = 'yellow'
+                    kind = 'third'
                 pxy = project_footpoints(o_seg, T['frames'], H_yd)
                 role = classify_non_team_role(kind, pitch_xy=pxy, goal_margin_yd=a.goal_margin_yd)
                 return role, dm / max(sep, 1e-6)
@@ -890,7 +880,7 @@ def main():
             lower=[round(float(v), 1) if np.isfinite(v) else None for v in M_raw[k]],
             socks=[round(float(v), 1) if np.isfinite(v) else None for v in K_raw[k]],
             sat=round(float(HS[k, 1]), 1),
-            d_min=round(float(dmin[k]), 2), far=bool(far[k]), yellow=bool(yellow[k]), pink=bool(pink[k]),
+            d_min=round(float(dmin[k]), 2), far=bool(far[k]), third_kit=bool(third[k]),
             gk=bool(gk[k] or dark_gk[k] or olive_gk[k]), dark_gk=bool(dark_gk[k]), olive_gk=bool(olive_gk[k]),
             unmasked_upper=[round(float(v), 1) if np.isfinite(v) else None for v in U[k]], v1=v1_team[meta[k]['tid']], v2=track_label[meta[k]['tid']])
             for k in range(len(meta))}
@@ -903,8 +893,7 @@ def main():
                    band_separation={b: round(float(kit_model['sep'][b]), 3) for b in BAND_NAMES},
                    band_weights={b: round(float(kit_model['weights'][b]), 3) for b in BAND_NAMES},
                    separation_std=round(sep, 3),
-                   params=dict(other_d=a.other_d, other_min_len=a.other_min_len, yellow_db=a.yellow_db, pink_da=a.pink_da,
-                               official_sat=a.official_sat, gk_s=a.gk_s, gk_hue=[a.gk_hue_lo, a.gk_hue_hi], gk_a=a.gk_a,
+                   params=dict(other_d=a.other_d, other_min_len=a.other_min_len, gk_s=a.gk_s, gk_hue=[a.gk_hue_lo, a.gk_hue_hi], gk_a=a.gk_a,
                                dark_gk_max_sat=a.dark_gk_max_sat, white_jersey_min_frac=a.white_jersey_min_frac,
                                goal_margin_yd=a.goal_margin_yd,
                                lower_weight=a.lower_weight, sock_weight=a.sock_weight,

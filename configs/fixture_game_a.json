@@ -1,0 +1,8 @@
+{
+  "fixture": {
+    "home": {"team": null},
+    "away": {"team": null},
+    "source": "unconfirmed, from footage",
+    "kits": {"note": "Home side is not guessed. The opening seconds of the footage decide the kits."}
+  }
+}

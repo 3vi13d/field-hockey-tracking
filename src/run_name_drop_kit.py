@@ -56,11 +56,103 @@ def preserve_kit_splits(wg):
         pickle.dump = initial_pickle
 
 
+CACHE_STATE = {"digit_reads": None, "rebuild_piece": False}
+
+
+def _sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cache_build_version(code_dir, root):
+    """Version of the code that builds the digit-read cache."""
+    import hashlib
+    h = hashlib.sha256()
+    local = os.path.join(code_dir, "v6_9", "build_cache.py")
+    builder = local if os.path.isfile(local) else os.path.join(root, "v6_9", "build_cache.py")
+    h.update(b"build_cache\0")
+    h.update(_sha256_file(builder).encode())
+    confusion = os.path.join(code_dir, "src", "ocr_confusion.py")
+    if os.path.isfile(confusion):
+        h.update(b"ocr_confusion\0")
+        h.update(_sha256_file(confusion).encode())
+    piece = os.path.join(root, "v6_9", "build_piece_cache.py")
+    h.update(b"build_piece_cache\0")
+    h.update(_sha256_file(piece).encode())
+    return h.hexdigest(), builder
+
+
+def baseline_cache_version(root):
+    import hashlib
+    h = hashlib.sha256()
+    h.update(b"build_cache\0")
+    h.update(_sha256_file(os.path.join(root, "v6_9", "build_cache.py")).encode())
+    h.update(b"build_piece_cache\0")
+    h.update(_sha256_file(os.path.join(root, "v6_9", "build_piece_cache.py")).encode())
+    return h.hexdigest()
+
+
+def install_digit_reads_redirect(rebuilt):
+    """Make later stages read the digit cache rebuilt by this run."""
+    import builtins
+    real_open = builtins.open
+    target = os.path.realpath(rebuilt)
+
+    def redirected(file, *args, **kwargs):
+        try:
+            name = os.fspath(file)
+        except TypeError:
+            return real_open(file, *args, **kwargs)
+        if os.path.basename(name) == "digit_reads.pkl" and os.path.realpath(name) != target:
+            mode = args[0] if args else kwargs.get("mode", "r")
+            if "r" in str(mode) and "w" not in str(mode) and "a" not in str(mode):
+                return real_open(target, *args, **kwargs)
+        return real_open(file, *args, **kwargs)
+
+    builtins.open = redirected
+
+
+def refresh_digit_cache(wg, root, run, code_dir):
+    """Rebuild digit reads when the cache-build code version differs from the saved cache."""
+    version, builder = cache_build_version(code_dir, root)
+    if version == baseline_cache_version(root):
+        CACHE_STATE["digit_reads"] = None
+        CACHE_STATE["rebuild_piece"] = False
+        return
+    saved_argv = sys.argv[:]
+    try:
+        execute(builder)
+    finally:
+        sys.argv = saved_argv
+    rebuilt = os.path.join(run, "digit_reads.pkl")
+    if not os.path.isfile(rebuilt):
+        raise FileNotFoundError("digit cache rebuild did not write " + rebuilt)
+    CACHE_STATE["digit_reads"] = rebuilt
+    CACHE_STATE["rebuild_piece"] = True
+    install_digit_reads_redirect(rebuilt)
+    with open(os.path.join(run, "digit_reads_version.txt"), "w") as f:
+        f.write(version + chr(10))
+
+
 def refresh_carry_cache(wg, root, run):
     """Reuse the saved carry cache and recompute pieces handled by the name-drop stage."""
     from collections import Counter
 
     saved = os.path.join(root, "v6_9", "work", "piece_cache.pkl")
+    if CACHE_STATE["rebuild_piece"]:
+        saved_argv = sys.argv[:]
+        try:
+            execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
+        finally:
+            sys.argv = saved_argv
+        rebuilt_piece = os.path.join(run, "piece_cache.pkl")
+        if not os.path.isfile(rebuilt_piece):
+            raise FileNotFoundError("piece cache rebuild did not write " + rebuilt_piece)
+        saved = rebuilt_piece
     if not os.path.exists(saved):
         execute(os.path.join(root, "v6_9", "build_piece_cache.py"))
         return
@@ -250,6 +342,12 @@ def main():
     base = p(pipe["kit_gate_data"])
 
     t0 = time.perf_counter()
+    code_dir = os.path.dirname(here)
+    if os.path.basename(here) == "chain":
+        code_dir = os.path.dirname(here)
+    else:
+        code_dir = os.path.dirname(here)
+    refresh_digit_cache(wg, root, run, code_dir)
     with inline_kit_data(wg, root, run, config) as runtime:
         execute(p(pipe.get("build_v6_1k", "v6_1k/build_v6_1k.py")))
         with preserve_kit_splits(wg):

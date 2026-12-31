@@ -1,0 +1,79 @@
+{
+ "about": "Local settings for the promoted duplicate-box carry stage. Restored from ~/fieldhockey/AI/_leon_issue8/wt/configs/dup3sd_b.local.json, file mtime 2026-12-29 21:53:20 PT, MD5 efbf62f49c5c06ff19ba9d0f20958106. Newest surviving local copy on or before 59cc237 (2026-12-31 00:31 PT). Later worktrees only have the synthetic example.",
+ "inputs": {
+  "tracks": "v5/tracks_cleaned_v5.json",
+  "boxes": "v6_9/work/boxes.npy",
+  "reads": "v6_9/work/digit_reads.pkl",
+  "bands": "v6_16d_offline_gate/{game}_bands.npz",
+  "cluster_model": "v6_16d_offline_gate/{game}_cluster_model.json",
+  "digit_geometry": "v6_6/work/digit_geometry.json",
+  "extra_digit_geometry": "digit_geom_missing/missing_geom_{game}.json",
+  "base_drawn": "v6_16d_offline_gate/{game}_v6_16d_drawn.pkl"
+ },
+ "single_digits": [
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "8",
+  "9"
+ ],
+ "runners": {
+  "v6_19c": "/Users/edcortis/fieldhockey/AI/_leon_rebuild_20261231/wt/src/run_lost.py",
+  "scripts": "/Users/edcortis/fieldhockey/AI/_leon_rebuild_20261231/wt/src"
+ },
+ "games": {
+  "mc": {
+   "keeper_track_ids": [
+    828,
+    843,
+    847,
+    848,
+    867,
+    869,
+    871
+   ],
+   "inputs": {
+    "hair": "hair_features/{game}_hair.npz",
+    "conservation_cache": "name_conservation_cache_20261231_132042/mc_conservation_cache.pkl"
+   }
+  },
+  "dn": {
+   "keeper_track_ids": [],
+   "inputs": {
+    "hair": "hair_features/{game}_hair.npz"
+   }
+  }
+ },
+ "provenance": {
+  "source": "/Users/edcortis/fieldhockey/AI/_leon_issue8/wt/configs/dup3sd_b.local.json",
+  "source_mtime_pt": "2026-12-29 21:53:20",
+  "source_md5": "efbf62f49c5c06ff19ba9d0f20958106",
+  "identical_copy": "/Users/edcortis/fieldhockey/AI/_leon_issue23/wt/configs/dup3sd_b.local.json (2026-12-29 20:48:31 PT)",
+  "path_note": "Live relative folders v6_16d_offline_gate_20261228_170548, digit_geom_missing_20261228_211259, hair_features_20261229_124844 and the deleted tam_vs_mc_q1_analysis runner path are replaced by the rebuild chain's equivalent folders and the 59cc237 worktree src. Settings themselves are unchanged.",
+  "keeper_map": {
+   "method": "IoU of original orig_tracks_mc.json boxes (old numbering, contains 1063 and 1044) against rebuilt v5/tracks_cleaned_v5.json. Sustained best-match runs of at least 10 frames and IoU >= 0.5.",
+   "1063": {
+    "rebuilt": [
+     828,
+     843,
+     847,
+     867,
+     869
+    ],
+    "note": "old track splits; 843 most votes, 869 highest mean IoU on its run"
+   },
+   "1044": {
+    "rebuilt": [
+     848,
+     843,
+     867,
+     871
+    ],
+    "note": "848 is the dominant match, 423 frames, mean IoU 0.887"
+   }
+  }
+ }
+}

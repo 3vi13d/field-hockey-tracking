@@ -8,6 +8,9 @@ A named span is cut at a sustained change in relative sock brightness. If the dr
 jersey reads fall on only one side of that cut, the other side is unsupported. The name is
 dropped on the unsupported side only when its sock-minus-shoe contrast clearly contradicts the
 learned signature of that number, and the supported side is closer to that signature.
+The drop also needs corroboration: another same-team track overlapping the dropped side whose
+sock and shoe signature matches that number clearly better, and which has a confident read of
+that number in the same window. Without that corroboration the name is kept.
 """
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ MIN_RUN = 8
 WINDOW = 20
 SOCK_STEP = 15.0
 CONTRAST_GAP = 55.0
+CLEAR_MATCH = 12.0
+CLEAR_MARGIN = 25.0
 READ_CONF = 0.65
 SPAN_GAP = 20
 MIN_SPAN = 45
@@ -121,6 +126,20 @@ def apply(root, game, tracks, D, bands_path):
             return None
         return _median(vals)
 
+    def signature_vec(tid, lo, hi):
+        socks, shoes = [], []
+        for f in range(lo, hi + 1):
+            if f % STEP:
+                continue
+            s, h = rels(f, tid)
+            if s is not None:
+                socks.append(s)
+            if h is not None:
+                shoes.append(h)
+        if len(socks) < 3 or len(shoes) < 3:
+            return None
+        return np.array([_median(socks), _median(shoes)])
+
     pieces = defaultdict(lambda: defaultdict(list))
     for (fi, tid), v in drawn.items():
         if _source(v) in CONFIDENT and _label(v) is not None:
@@ -129,11 +148,11 @@ def apply(root, game, tracks, D, bands_path):
     for key, ts in pieces.items():
         vals = []
         for tid, fs in ts.items():
-            c = contrast(tid, min(fs), max(fs))
+            c = signature_vec(tid, min(fs), max(fs))
             if c is not None:
                 vals.append(c)
         if vals:
-            sig[key] = _median(vals)
+            sig[key] = np.median(np.stack(vals), 0)
 
     reads_by = defaultdict(list)
     for (tid, fi), rs in reads.items():
@@ -211,9 +230,29 @@ def apply(root, game, tracks, D, bands_path):
             sc = contrast(tid, slo, shi)
             if uc is None or sc is None:
                 continue
-            diff = abs(uc - sig[key])
-            sdiff = abs(sc - sig[key])
+            diff = abs(uc - (sig[key][0] - sig[key][1]))
+            sdiff = abs(sc - (sig[key][0] - sig[key][1]))
             if diff < CONTRAST_GAP or sdiff >= diff:
+                continue
+            own_vec = signature_vec(tid, ulo, uhi)
+            if own_vec is None:
+                continue
+            own_dist = float(np.linalg.norm(own_vec - sig[key]))
+            corroboration = None
+            seen = set()
+            for f in range(ulo, uhi + 1):
+                for other in teams.get(team, {}).get(f, ()):
+                    if other == tid or other in seen:
+                        continue
+                    seen.add(other)
+                    ov = signature_vec(other, ulo, uhi)
+                    if ov is None:
+                        continue
+                    od = float(np.linalg.norm(ov - sig[key]))
+                    if od <= CLEAR_MATCH and own_dist - od >= CLEAR_MARGIN and reads_of(other, n, ulo, uhi) > 0:
+                        if corroboration is None or od < corroboration[1]:
+                            corroboration = (other, od)
+            if corroboration is None:
                 continue
             cleared = 0
             for f in range(ulo, uhi + 1):
@@ -224,7 +263,10 @@ def apply(root, game, tracks, D, bands_path):
             drops.append(dict(tid=int(tid), name=n, team=team, span=[int(lo), int(hi)], cut=int(cut),
                               side=side, dropped=[int(ulo), int(uhi)], frames=cleared,
                               contrast_gap=round(diff, 1), supported_gap=round(sdiff, 1),
-                              reads=[rb, ra], source=src))
+                              reads=[rb, ra], source=src,
+                              corroborating_track=int(corroboration[0]),
+                              corroborating_distance=round(corroboration[1], 1),
+                              own_distance=round(own_dist, 1)))
 
     if drops:
         drop_at = defaultdict(set)
@@ -251,5 +293,5 @@ def apply(root, game, tracks, D, bands_path):
                     t["roster_profile"] = None
                     t["drawn_name_source"] = "sock_shoe_split_dropped"
 
-    return dict(applied=True, drops=drops, signatures={f"{k[0]}:{k[1]}": round(v, 2) for k, v in sig.items()})
+    return dict(applied=True, drops=drops, signatures={f"{k[0]}:{k[1]}": [round(float(v[0]), 2), round(float(v[1]), 2)] for k, v in sig.items()})
 

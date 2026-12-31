@@ -52,13 +52,19 @@ def _median(vals):
 
 def apply(root, game, tracks, D, bands_path):
     """Drop unsupported names after a sustained sock change. Returns a report."""
+    game = str(game or "")
+    if game.endswith("_umpire"):
+        game = game[: -len("_umpire")]
     shoe_rel_path = SHOE_FILES.get(game)
-    if not shoe_rel_path or not bands_path:
-        return dict(applied=False, reason="no shoe or band features")
+    if not shoe_rel_path:
+        raise FileNotFoundError(f"sock/shoe split has no shoe cache for game {game!r}")
+    if not bands_path:
+        raise FileNotFoundError(f"sock/shoe split has no bands path for game {game!r}")
     shoe_path = os.path.join(root, shoe_rel_path)
     reads_path = os.path.join(root, "v6_9", "work", "digit_reads.pkl")
-    if not os.path.exists(shoe_path) or not os.path.exists(bands_path) or not os.path.exists(reads_path):
-        return dict(applied=False, reason="missing inputs")
+    missing = [p for p in (shoe_path, bands_path, reads_path) if not os.path.exists(p)]
+    if missing:
+        raise FileNotFoundError("sock/shoe split missing inputs: " + ", ".join(missing))
 
     drawn = D["drawn"] if isinstance(D, dict) and "drawn" in D else D
     with np.load(bands_path) as z:

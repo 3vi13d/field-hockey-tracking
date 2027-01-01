@@ -321,6 +321,7 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
                 real_overlaps.setdefault((fi, tid), []).append((ov, otid, oteam))
                 unowned_frames.setdefault(tid, set()).add(fi)
 
+    boxes_at = {fi: boxes for fi, boxes in all_boxes}
     moved = defaultdict(list)
     filtered = {}
     for tid, rows in raw_reads.items():
@@ -563,6 +564,156 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
             if chosen is not None and rfs:
                 rlo, rhi = min(rfs) - READ_REACH_FRAMES, max(rfs) + READ_REACH_FRAMES
                 apply_frames = [fi for fi in run if rlo <= fi <= rhi]
+                commit(tid, apply_frames, chosen, source_tag)
+
+    # Keep a rescued name that the track already supports with independent
+    # reads of the same number, taken from frames where no other player
+    # overlaps it. The crossing split above still decides names on its own
+    # pieces, so a name that appears only because of that split stays. This
+    # only fills frames those pieces left unnamed, and only when the same
+    # unnamed run, split at teammate crossings but not at the crossing, meets
+    # the existing rescue support rules using the reads that are not in doubt.
+    def split_at(runs, cross):
+        if not cross:
+            return runs
+        split = []
+        for original in runs:
+            if cross.isdisjoint(original):
+                split.append(original)
+                continue
+            cur = []
+            for fi in original:
+                if fi in cross:
+                    if cur:
+                        split.append(cur)
+                        cur = []
+                else:
+                    cur.append(fi)
+            if cur:
+                split.append(cur)
+        return split
+
+    def choose_from_reads(tid, run, rs):
+        lo, hi = run[0], run[-1]
+        run_rs = [(fi, num, conf) for fi, num, conf in rs if lo <= fi <= hi]
+        if not run_rs or not is_home_kit(tid, lo, hi):
+            return None, None, None
+        td_hi, td_all, sd_hi, sd_all = Counter(), Counter(), Counter(), Counter()
+        read_frames = []
+        for fi, num, conf in run_rs:
+            if num in two_digit:
+                td_all[num] += 1
+                if conf >= TWO_DIGIT_HI_CONF:
+                    td_hi[num] += 1
+                read_frames.append((fi, num))
+            elif num in single_digit:
+                sd_all[num] += 1
+                if conf >= SINGLE_DIGIT_HI_CONF:
+                    sd_hi[num] += 1
+                read_frames.append((fi, num))
+        chosen, source_tag, rfs = None, None, None
+        if td_hi:
+            best_n, best_hi = td_hi.most_common(1)[0]
+            tot_td = sum(td_all.values())
+            second_td = td_all.most_common(2)[1][1] if len(td_all) >= 2 else 0
+            partial = sum(sd_all[d] for d in set(best_n) if d in sd_all)
+            if (
+                (best_hi >= 3 or (best_hi >= 2 and (td_all[best_n] >= 3 or partial >= 2)))
+                and td_all[best_n] >= 0.70 * tot_td
+                and second_td <= 1
+            ):
+                chosen = best_n
+                source_tag = "rescue_td_strong"
+                rfs = [fi for fi, nm in read_frames if nm == best_n or nm in set(best_n)]
+        if chosen is None and td_hi:
+            best_n, best_hi = td_hi.most_common(1)[0]
+            best_all = td_all[best_n]
+            tot_td = sum(td_all.values())
+            second_td = td_all.most_common(2)[1][1] if len(td_all) >= 2 else 0
+            partial = sum(sd_all[d] for d in set(best_n) if d in sd_all)
+            if (
+                best_hi >= 1
+                and (best_all >= 2 or partial >= 1)
+                and best_all >= 0.65 * tot_td
+                and second_td <= 1
+                and best_n in sigs
+            ):
+                vec = app.vector(tid, lo, hi)
+                if vec is not None:
+                    dists = sorted((nc.distance(vec, sv, model), nm) for nm, sv in sigs.items())
+                    rank = next((i for i, (_, nm) in enumerate(dists) if nm == best_n), 99)
+                    d_best = dists[rank][0] if rank < len(dists) else math.inf
+                    if rank == 0 and d_best <= 1.25:
+                        chosen = best_n
+                        source_tag = "rescue_td_app"
+                        rfs = [fi for fi, nm in read_frames if nm == best_n or nm in set(best_n)]
+        if chosen is None and sd_hi and not td_hi:
+            best_d, best_hi = sd_hi.most_common(1)[0]
+            tot_sd = sum(sd_all.values())
+            has_super = any(best_d in n for n in td_all)
+            if (
+                best_d in sigs
+                and not has_super
+                and best_hi >= 5
+                and sd_all[best_d] >= 0.75 * tot_sd
+                and sum(td_all.values()) == 0
+            ):
+                vec = app.vector(tid, lo, hi)
+                ok_app = False
+                if vec is not None:
+                    d_self = nc.distance(vec, sigs[best_d], model)
+                    ok_app = d_self <= 1.50
+                    if ok_app:
+                        for sup in two_digit:
+                            if best_d in sup and sup in sigs:
+                                if nc.distance(vec, sigs[sup], model) < d_self - 0.10:
+                                    ok_app = False
+                                    break
+                if ok_app:
+                    chosen = best_d
+                    source_tag = "rescue_sd_strong"
+                    rfs = [fi for fi, nm in read_frames if nm == best_d]
+        return chosen, source_tag, rfs
+
+    for tid, flist in t_frames.items():
+        rs = raw_reads.get(tid)
+        if not rs or tid not in unowned_frames:
+            continue
+        runs = split_at(unnamed_runs[tid], crossing_frames.get(tid) or ())
+        for run in runs:
+            if len(run) < MIN_RUN_FRAMES:
+                continue
+            if not any(D_out.get((fi, tid)) is None for fi in run):
+                continue
+            chosen, source_tag, rfs = choose_from_reads(tid, run, rs)
+            if chosen is None or not rfs:
+                continue
+            independent = []
+            for fi, num, conf in rs:
+                if num != chosen or not (run[0] <= fi <= run[-1]):
+                    continue
+                boxes = boxes_at.get(fi)
+                if not boxes:
+                    continue
+                me = next((b for b in boxes if b[0] == tid), None)
+                if me is None:
+                    continue
+                overlapped = False
+                for otid, ob, oteam, ointerp, ostaff in boxes:
+                    if otid == tid or ostaff or oteam == "umpire":
+                        continue
+                    if ob[0] >= me[1][2] or me[1][0] >= ob[2] or ob[1] >= me[1][3] or me[1][1] >= ob[3]:
+                        continue
+                    if iou(me[1], ob) >= CROSSING_IOU:
+                        overlapped = True
+                        break
+                if not overlapped:
+                    independent.append(fi)
+            if not independent:
+                continue
+            rlo, rhi = min(rfs) - READ_REACH_FRAMES, max(rfs) + READ_REACH_FRAMES
+            apply_frames = [fi for fi in run if rlo <= fi <= rhi and D_out.get((fi, tid)) is None]
+            if apply_frames:
                 commit(tid, apply_frames, chosen, source_tag)
 
     # Pass 2: Soft starting-XI / lineup role prior at opening centre passes and low-speed restarts.

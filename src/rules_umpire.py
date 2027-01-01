@@ -234,12 +234,19 @@ def main(argv=None, extract_home_kit=None):
         opob_rep = opob.resolve(T3, D3, bands=away_rows, hair=hair_rows)
         import sock_shoe_split as sss
         split_rep = sss.apply(root, ua.name, T3, D3, bands)
+        # Goalkeeper-only roster players are never
+        # names for outfield or non-Tam tracks (#53).
+        import gk_only_names as gko
+        gk_only_rep = gko.enforce(
+            T3, D3, gko.goalkeeper_only_numbers(root))
         wg.dump_json(split_rep, os.path.join(udir, 'sock_shoe_split.json'), indent=1)
         wg.dump_pickle(D3, os.path.join(udir, f'{ua.name}_drawn.pkl'))
         with wg.guarded_open(os.path.join(udir, f'tracks_local_{ua.name}.json'), 'w') as f:
             f.write(json.dumps(T3))
         wg.dump_json(low_rep, os.path.join(udir, 'named_low_confidence.json'), indent=1)
         wg.dump_json(opob_rep, os.path.join(udir, 'one_player_one_box.json'), indent=1)
+        wg.dump_json(gk_only_rep,
+            os.path.join(udir, 'gk_only_names.json'), indent=1)
     finally:
         if ball_pool is not None:
             ball_pool.shutdown(wait=False)

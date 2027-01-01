@@ -110,12 +110,12 @@
   "mc": {
    "precision": {
     "numerator": 89,
-    "denominator": 104,
+    "denominator": 102,
     "minimum_correct": 89
    },
    "coverage": {
     "numerator": 89,
-    "denominator": 131
+    "denominator": 130
    }
   },
   "mc_corrections": {
@@ -125,15 +125,14 @@
   "dn_label_correction": "/Users/edcortis/fieldhockey/field-hockey-data/corrections/eval_v6_0_segment_label_corrections_seg_042_045_ella_20261231_133634.json",
   "mc_identity_gt_correction": "/Users/edcortis/fieldhockey/field-hockey-data/corrections/identity_gt_corrections_ed_5245_josie_20261229.json",
   "ratchet": {
-   "based_on_commit": "cada9a6",
-   "approved": "Ed Cortis, 3:18 PM PT, 31 Dec 2026",
-   "rule": "Every promotion must raise each floor to the newly promoted score when that score is higher. Never lower a floor. Use raised_score_floors in promotion_qa_gate.py and write a new versioned gate folder before the next promotion.",
-   "exception": "Ed approved setting these floors to the rebuild's scores, including where they are lower than the previous live floors."
+   "based_on_commit": "ade8e73",
+   "approved": "Ed Cortis, 7:35 AM PT, 1 Jan 2027",
+   "rule": "Every promotion must raise each floor to the newly promoted score when that score is higher. Never lower a floor. Use raised_score_floors in promotion_qa_gate.py and write a new versioned gate folder before the next promotion."
   }
  },
  "single_digit_cases": {
   "dn": "stage_cases/dn.json"
  },
- "score_floors_file": "~/fieldhockey/field-hockey-data/gates/live_score_floors_20261231_rebuild.json",
- "score_floors_source": "3vi13d/field-hockey-data:gates/live_score_floors_20261231_rebuild.json"
+ "score_floors_file": "~/fieldhockey/field-hockey-data/gates/live_score_floors_20270101_073918.json",
+ "score_floors_source": "3vi13d/field-hockey-data:gates/live_score_floors_20270101_073918.json"
 }

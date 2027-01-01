@@ -244,6 +244,8 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
     team_a_by_frame = {}
     read_tids = set(raw_reads.keys())
     crossing_frames = {}
+    all_boxes = []
+    unowned_frames = {}
     iou = nc.iou
     get_drawn = D_map.get
     collect = shared is not None
@@ -277,6 +279,7 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
             if not has_unnamed_read and tid in read_tids and get_drawn((fi, tid)) is None:
                 has_unnamed_read = True
         team_a_by_frame[fi] = ta
+        all_boxes.append((fi, [(t["track_id"], t["bbox"], t.get("team"), bool(t.get("interpolated")), bool(t.get("staff"))) for t in f["tracks"]]))
         if has_unnamed_read and len(ta) >= 2:
             # Sort a copy by left edge so boxes that cannot overlap are never compared.
             ordered = sorted(ta, key=lambda x: x[1][0])
@@ -295,6 +298,53 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
                                 if cs is None:
                                     crossing_frames[tt] = cs = set()
                                 cs.add(fi)
+
+    # A crossing with any player, either team, can put another player's shirt
+    # inside this track's box. An interpolated box is not a detection of this
+    # player, so when it overlaps a real detection at the existing crossing IoU
+    # the real detection owns the visible shirt. Reads on that interpolated box
+    # are credited to the owner, and the frame splits the unnamed run so a
+    # rescued name cannot spread across the crossing.
+    real_overlaps = {}
+    for fi, boxes in all_boxes:
+        interps = [b for b in boxes if b[3] and not b[4]]
+        if not interps:
+            continue
+        reals = [b for b in boxes if not b[3] and not b[4]]
+        for tid, bb, team, interp, staff in interps:
+            for otid, ob, oteam, ointerp, ostaff in reals:
+                if ob[0] >= bb[2] or bb[0] >= ob[2] or ob[1] >= bb[3] or bb[1] >= ob[3]:
+                    continue
+                ov = iou(bb, ob)
+                if ov < CROSSING_IOU:
+                    continue
+                real_overlaps.setdefault((fi, tid), []).append((ov, otid, oteam))
+                unowned_frames.setdefault(tid, set()).add(fi)
+
+    moved = defaultdict(list)
+    filtered = {}
+    for tid, rows in raw_reads.items():
+        kept = []
+        for fi, num, conf in rows:
+            overs = real_overlaps.get((fi, tid))
+            if not overs:
+                kept.append((fi, num, conf))
+                continue
+            overs = sorted(overs, reverse=True)
+            owner_tid, owner_team = overs[0][1], overs[0][2]
+            if owner_team == req_team:
+                moved[owner_tid].append((fi, num, conf))
+        filtered[tid] = kept
+    for owner_tid, rows in moved.items():
+        have = {(fi, num) for fi, num, conf in filtered.get(owner_tid, [])}
+        dest = filtered.setdefault(owner_tid, [])
+        for row in rows:
+            if (row[0], row[1]) not in have:
+                dest.append(row)
+                have.add((row[0], row[1]))
+        dest.sort()
+    raw_reads = filtered
+    read_tids = set(raw_reads.keys())
 
     if nc_ctx and nc_ctx.get('app') is not None and nc_ctx.get('sigs') is not None:
         app, sigs, model = nc_ctx['app'], nc_ctx['sigs'], nc_ctx['model']
@@ -400,7 +450,8 @@ def rescue_and_role_prior(D, D_base, tracks, inputs, extra, nc_ctx=None, shared=
         if not rs:
             continue
         runs = unnamed_runs[tid]
-        cross = crossing_frames.get(tid)
+        cross = set(crossing_frames.get(tid) or ())
+        cross.update(unowned_frames.get(tid) or ())
         if cross:
             split = []
             for original in runs:

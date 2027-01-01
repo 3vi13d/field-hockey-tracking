@@ -92,6 +92,25 @@ def main(argv=None, extract_home_kit=None):
         i = argv.index('--ball-candidates')
         cands_path = argv[i + 1]
         del argv[i:i + 2]
+    vlm_ocr_agree = '--vlm-ocr-agree' in argv
+    if vlm_ocr_agree:
+        argv.remove('--vlm-ocr-agree')
+    vlm_ocr_cache = None
+    if '--vlm-ocr-cache' in argv:
+        i = argv.index('--vlm-ocr-cache')
+        vlm_ocr_cache = argv[i + 1]
+        del argv[i:i + 2]
+    vlm_ocr_min_reads = 1
+    if '--vlm-ocr-min-reads' in argv:
+        i = argv.index('--vlm-ocr-min-reads')
+        vlm_ocr_min_reads = int(argv[i + 1])
+        del argv[i:i + 2]
+    vlm_ocr_two_digit_only = '--vlm-ocr-two-digit-only' in argv
+    if vlm_ocr_two_digit_only:
+        argv.remove('--vlm-ocr-two-digit-only')
+    vlm_ocr_high_only = '--vlm-ocr-high-only' in argv
+    if vlm_ocr_high_only:
+        argv.remove('--vlm-ocr-high-only')
     cut = argv.index('--umpire')
     ra = rl.parse(argv[:cut])
     root = os.path.abspath(ra.root)
@@ -182,6 +201,17 @@ def main(argv=None, extract_home_kit=None):
         D3, rrp_rep = rrp.rescue_and_role_prior(D3, D_base, T3, loaded[2], rrp_extra, nc_ctx=nc_ctx, shared=shared_tracks)
         import duplicate_box_suppress as dbs
         dup_rep = dbs.suppress(T3, D3, shared=shared_tracks)
+        vlm_rep = None
+        if vlm_ocr_agree:
+            import vlm_ocr_agree as voa
+            vlm_rep = voa.apply(
+                T3, D3, rrp_extra.get('raw_reads') or {}, video, root,
+                cache_path=vlm_ocr_cache, game_name=ua.name,
+                bands_path=bands,
+                min_ocr_reads=vlm_ocr_min_reads,
+                two_digit_only=vlm_ocr_two_digit_only,
+                require_high_conf=vlm_ocr_high_only,
+            )
         # The renderer reads names from the tracks JSON, so the final drawn names go onto the tracks.
         names_rep = dnt.apply(T3, D3, dnt.roster_names(root))
         import away_sock_team as ast
@@ -207,6 +237,8 @@ def main(argv=None, extract_home_kit=None):
         wg.dump_json(dict(restored=home_restored), os.path.join(udir, 'home_kit_hue.json'), indent=1)
         wg.dump_json(rrp_rep, os.path.join(udir, 'rescue_role_prior.json'), indent=1)
         wg.dump_json(dup_rep, os.path.join(udir, 'duplicate_box_suppress.json'), indent=1)
+        if vlm_rep is not None:
+            wg.dump_json(vlm_rep, os.path.join(udir, 'vlm_ocr_agree.json'), indent=1)
         wg.dump_json(names_rep, os.path.join(udir, 'drawn_names_to_tracks.json'), indent=1)
         wg.dump_json(away_rep, os.path.join(udir, 'away_sock_team.json'), indent=1)
         wg.dump_json(rejoin_rep, os.path.join(udir, 'team_rejoin.json'), indent=1)
